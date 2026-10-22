@@ -7,8 +7,9 @@
 
 > 🔒 **Security & privacy**: CaptiOCR runs entirely on your machine and does
 > not transmit captures, screenshots, or logs to any server. It registers a
-> global `Ctrl+Q` hotkey to stop capture (no other keystrokes are observed).
-> User data lives under `%LOCALAPPDATA%\CaptiOCR` (overridable via
+> global `Ctrl+Q` hotkey on Windows; on macOS this shortcut works only
+> while CaptiOCR has focus. User data lives under `%LOCALAPPDATA%\CaptiOCR`
+> on Windows or `~/Library/Application Support/CaptiOCR` on macOS (overridable via
 > `CAPTIOCR_USER_DATA`). Network access is limited to a hard-coded HTTPS
 > allow-list (GitHub Releases for updates, the upstream Tesseract installer,
 > and the official `tessdata` repository). See [SECURITY.md](SECURITY.md)
@@ -48,10 +49,10 @@ What you trade for that:
 ✅ **Real-time OCR processing** using [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) — fully local, no network round-trips for recognition  
 ✅ **ROVER + TF-IDF post-processing pipeline** (v0.17) — continuous novelty scoring instead of binary deduplication, with sliding-window IDF, warmup scaling, and end-of-stream flush  
 ✅ **Multi-language support** (English, Italian, French, German, Portuguese) with on-demand `traineddata` downloads from a trusted allow-list  
-✅ **Multi-monitor support** with DPI awareness  
+✅ **Multi-monitor support on Windows** with DPI awareness; macOS supports the primary display only
 ✅ **Dynamic area selection** — drag, resize, and move the capture region during operation  
 ✅ **Profile management** — save and load different configurations per application  
-✅ **Hotkey support** — global `Ctrl+Q` to stop capture (the only key the app observes)  
+✅ **Hotkey support** — `Ctrl+Q` is global on Windows and in-app on macOS
 ✅ **Export options** — save captured text with custom naming  
 ✅ **Automatic update check** on startup against the GitHub Releases API (no personal data sent)  
 ✅ **Reprocess utility** — re-run the post-processing pipeline against any raw capture file via [scripts/reprocess_capture.py](scripts/reprocess_capture.py)  
@@ -63,10 +64,71 @@ What you trade for that:
 
 ## 🛠️ Prerequisites
 
-Before installation, ensure you have:
+When running from source, ensure you have:
 - ✅ **Python 3.9+** installed  
 - ✅ **Tesseract OCR** installed ([Download here](https://github.com/tesseract-ocr/tesseract))  
-- ✅ **Windows OS** (primary support)  
+- ✅ **Windows**, or **macOS on Apple Silicon** (single-display support)
+
+---
+
+## macOS 0.17.11
+
+Download the `CaptiOCR-v0.17.11-macos-arm64.dmg` asset from the
+[macOS release](https://github.com/CarloSacchi/CaptiOCR/releases/tag/macos-v0.17.11).
+The app bundles Python and Tesseract; Homebrew is not required for the DMG.
+Move the app to Applications before granting Screen Recording permission.
+
+- Capture is limited to the **primary/menu-bar display**. Keep the whole
+  selection on that display. Dual-monitor support and validation are deferred.
+- Enable the app under **System Settings > Privacy & Security > Screen & System
+  Audio Recording**, then restart it. macOS can also show a separate screen-access
+  confirmation; dismiss/allow it before capturing captions.
+- Native Retina pixels are preserved. Capture and OCR failures stop the session
+  with an explicit error instead of being mistaken for empty text.
+- Stop and Close wait asynchronously for the worker. Screenshot operations have
+  a 5-second timeout and OCR a 10-second timeout; another session cannot start
+  while the previous worker is still stopping.
+- Existing interval settings are preserved. Every frame is paced, including
+  empty/artifact frames. The interval targets time between frame starts; when OCR
+  takes longer, frames do not overlap. Try 1–2 seconds in interval settings for
+  short-lived captions, measuring CPU load and transcript completeness.
+- Update checks select stable `macos-v*` releases with DMG assets, not the
+  repository-wide latest Windows release. macOS publishes to the public `macos`
+  branch, independently of Windows `main`.
+
+### Synthetic validation
+
+These commands create a **new** output directory containing expected/acquired
+images, OCR inputs, raw text, processed text, and a JSON pass/fail report.
+They use isolated app data and never read your saved transcripts.
+
+```bash
+python -m unittest discover -s tests -v
+python -m captiocr.diagnostics /tmp/captiocr-synthetic
+/Applications/CaptiOCR.app/Contents/MacOS/CaptiOCR \
+  --validate-synthetic /tmp/captiocr-screen-test --screen
+```
+
+The default diagnostic tests generated images with real Tesseract and
+post-processing. `--screen` additionally captures the inside of its own synthetic
+caption window, with the capture overlay present. Keep that window unobstructed;
+permission prompts or other windows covering it correctly cause a failed test.
+Success requires exact recognized words, unchanged image dimensions, and no
+missing expected words in the processed transcript.
+
+### Release procedure
+
+1. Update `version.txt` and `RELEASE_NOTES.txt` on `feature/osx`.
+2. Run regression tests and validate the packaged app on the supported macOS.
+3. Commit and push the branch; branch CI creates a DMG artifact without a release.
+4. Create and push the matching annotated `macos-vX.Y.Z` tag.
+5. Tag CI builds and tests the app, publishes the private release, then explicitly
+   calls the public macOS publisher. Both releases retain the same notes/assets.
+   `GITHUB_TOKEN` release events alone do not chain workflows.
+
+The public publisher checks out the exact release tag. Signing and notarization
+still depend on the configured Apple credentials; ad-hoc signing is not Apple
+notarization. macOS is not marked as the repository-wide latest release.
 
 ---
 
@@ -115,7 +177,7 @@ python CaptiOCR.py
 
 CaptiOCR is a screen-OCR transcriber, not a screen recorder. The capture loop is intentionally simple and stays entirely on your machine:
 
-1. **Region screenshot** — every poll interval, the selected rectangle is screenshotted with [`mss`](https://github.com/BoboTiG/python-mss). Pixels never leave RAM.
+1. **Region screenshot** — the selected rectangle is captured with Pillow on Windows and the native `screencapture` command on macOS. macOS uses a temporary PNG that is removed after loading; normal capture does not retain screenshots.
 2. **Local OCR** — the frame is fed to **Tesseract** with the language you selected. The recognized text is the only thing that moves forward; the pixels are discarded immediately.
 3. **Raw frame buffer** — recognized frames are appended to an in-memory frame buffer (and the raw text is mirrored to a `*.raw.txt` debug file when raw logging is enabled).
 4. **Post-processing** — when you stop capture (or via `scripts/reprocess_capture.py` after the fact), the buffered frames are run through the ROVER + TF-IDF pipeline to produce the clean transcript.
@@ -254,7 +316,7 @@ Full threat model and reporting process: [SECURITY.md](SECURITY.md).
 
 ## 📋 System Requirements
 
-- **OS**: Windows 10/11 (primary), Linux/macOS (experimental)
+- **OS**: Windows 10/11; macOS on Apple Silicon (primary display only); Linux experimental
 - **RAM**: 4GB minimum, 8GB recommended
 - **CPU**: Multi-core processor recommended for real-time processing
 - **Display**: Support for multiple monitors with varying DPI

@@ -1,63 +1,73 @@
-"""
-Update checker — compares local version against the latest GitHub release.
-"""
+"""Find stable public releases for the current platform."""
 import json
-import urllib.request
+import re
+import sys
 import urllib.error
+import urllib.request
 from typing import Optional, Tuple
 
-from ..utils.logger import get_logger
-from ..config.constants import GITHUB_RELEASES_API
+from .logger import get_logger
+from ..config.constants import GITHUB_RELEASES_API, GITHUB_RELEASES_URL
 
 logger = get_logger('CaptiOCR.UpdateChecker')
+_VERSION = re.compile(r'^(?:macos-)?v?(\d+)\.(\d+)\.(\d+)$')
+
+
+class UpdateCheckError(RuntimeError):
+    """Release discovery failed, rather than proving the app is up to date."""
 
 
 def _parse_version(version_str: str) -> Tuple[int, ...]:
-    """Parse a version string like '0.16.1' or 'v0.16.1' into a comparable tuple."""
-    cleaned = version_str.strip().lstrip('v')
-    return tuple(int(part) for part in cleaned.split('.'))
+    match = _VERSION.fullmatch(version_str.strip())
+    if not match:
+        raise ValueError(f"Invalid stable version: {version_str!r}")
+    return tuple(int(part) for part in match.groups())
 
 
 def check_for_update(current_version: str) -> Optional[Tuple[str, str]]:
-    """
-    Check if a newer version is available on GitHub.
-
-    Args:
-        current_version: The local application version (e.g. '0.16.1').
-
-    Returns:
-        (latest_version, release_url) if a newer version exists, None otherwise.
-        Returns None silently on any network or parsing error.
-    """
+    """Return the newest compatible stable release, or raise on discovery errors."""
     try:
-        req = urllib.request.Request(
-            GITHUB_RELEASES_API,
-            headers={'Accept': 'application/vnd.github.v3+json', 'User-Agent': 'CaptiOCR'}
-        )
-        with urllib.request.urlopen(req, timeout=10) as response:
-            data = json.loads(response.read().decode('utf-8'))
-
-        tag = data.get('tag_name', '')
-        release_url = data.get('html_url', '')
-
-        if not tag:
-            logger.debug("No tag_name found in GitHub release response")
-            return None
-
-        remote_version = _parse_version(tag)
         local_version = _parse_version(current_version)
-
-        if remote_version > local_version:
-            latest = tag.lstrip('v')
-            logger.info(f"New version available: {latest} (current: {current_version})")
-            return (latest, release_url)
-
-        logger.debug(f"Up to date (local: {current_version}, remote: {tag})")
-        return None
-
-    except (urllib.error.URLError, urllib.error.HTTPError) as e:
-        logger.debug(f"Could not check for updates (network): {e}")
-        return None
-    except Exception as e:
-        logger.debug(f"Could not check for updates: {e}")
-        return None
+        prefix = 'macos-v' if sys.platform == 'darwin' else 'v'
+        extensions = ('.dmg',) if sys.platform == 'darwin' else ('.exe', '.msi')
+        newest = local_version
+        result = None
+        for page in range(1, 11):
+            req = urllib.request.Request(
+                f"{GITHUB_RELEASES_API}?per_page=100&page={page}",
+                headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'CaptiOCR'},
+            )
+            with urllib.request.urlopen(req, timeout=10) as response:
+                releases = json.loads(response.read().decode('utf-8'))
+            if not isinstance(releases, list):
+                raise ValueError("Unexpected GitHub release-list response")
+            for release in releases:
+                if not isinstance(release, dict):
+                    raise ValueError("Invalid release entry")
+                tag = release.get('tag_name', '')
+                if not isinstance(tag, str) or not tag.startswith(prefix):
+                    continue
+                if release.get('draft') or release.get('prerelease'):
+                    continue
+                if not _VERSION.fullmatch(tag):
+                    continue
+                assets = release.get('assets', [])
+                if not isinstance(assets, list):
+                    raise ValueError("Invalid release assets")
+                if not any(
+                    isinstance(asset, dict)
+                    and isinstance(asset.get('name'), str)
+                    and asset['name'].endswith(extensions)
+                    for asset in assets
+                ):
+                    continue
+                version = _parse_version(tag)
+                if version > newest:
+                    newest = version
+                    result = ('.'.join(map(str, version)), f"{GITHUB_RELEASES_URL}/tag/{tag}")
+            if len(releases) < 100:
+                return result
+        raise ValueError("Release listing exceeded 1000 entries; check the releases page manually")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        logger.warning("Could not check for updates: %s", e)
+        raise UpdateCheckError(f"Could not check for updates: {e}") from e

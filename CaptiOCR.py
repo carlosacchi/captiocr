@@ -62,4 +62,8 @@ def main():
                 print(f"Could not create error file: {file_error}", file=sys.stderr)
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--validate-synthetic":
+        del sys.argv[1]
+        from captiocr.diagnostics import main as validate_synthetic
+        raise SystemExit(validate_synthetic())
     main()

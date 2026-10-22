@@ -264,8 +264,12 @@ class MainWindow:
     def _check_for_updates_startup(self) -> None:
         """Run update check in background thread on startup (silent on failure)."""
         def _check():
-            from ..utils.update_checker import check_for_update
-            result = check_for_update(APP_VERSION)
+            from ..utils.update_checker import check_for_update, UpdateCheckError
+            try:
+                result = check_for_update(APP_VERSION)
+            except UpdateCheckError as e:
+                self.logger.warning("Startup update check unavailable: %s", e)
+                return
             if result:
                 self.root.after(0, lambda: self._show_update_popup(*result))
 
@@ -274,15 +278,19 @@ class MainWindow:
     def _check_for_updates_manual(self) -> None:
         """Run update check from Help menu (shows feedback to user)."""
         def _check():
-            from ..utils.update_checker import check_for_update
-            result = check_for_update(APP_VERSION)
+            from ..utils.update_checker import check_for_update, UpdateCheckError
+            try:
+                result = check_for_update(APP_VERSION)
+            except UpdateCheckError as e:
+                error = str(e)
+                self.root.after(0, lambda: messagebox.showerror("Update Check Failed", error))
+                return
             if result:
                 self.root.after(0, lambda: self._show_update_popup(*result))
             else:
                 self.root.after(0, lambda: messagebox.showinfo(
                     "Check for Updates",
-                    f"You are running the latest version ({APP_VERSION}).\n\n"
-                    "If you have no internet connection, please try again later."
+                    f"No newer release is available for your platform ({APP_VERSION})."
                 ))
 
         threading.Thread(target=_check, daemon=True).start()
@@ -322,6 +330,7 @@ class MainWindow:
         
         # State variables
         self.is_capturing = False
+        self._stopping_capture = False
         self.capture_area: Optional[tuple] = None
         self._last_scale_factor: Optional[float] = None
     
@@ -643,6 +652,9 @@ class MainWindow:
     
     def _start_capture(self) -> None:
         """Start capture process."""
+        if self._stopping_capture or self.screen_capture.is_running or self.selection_window:
+            self.logger.warning("Cannot start another selection while capture is active or stopping")
+            return
         try:
             self.logger.info("Starting capture process")
             
@@ -670,6 +682,8 @@ class MainWindow:
                         else:
                             self.logger.info("Single monitor setup detected")
                     else:
+                        if sys.platform == 'darwin':
+                            raise RuntimeError("Could not detect the primary macOS display")
                         self.logger.warning("Monitor refresh failed, using defaults")
                         messagebox.showwarning(
                             "Monitor Detection", 
@@ -680,11 +694,15 @@ class MainWindow:
                     self.logger.error(f"Error during monitor refresh: {e}")
                     messagebox.showerror(
                         "Monitor Detection Error",
-                        f"Error detecting monitors: {str(e)}\n" +
-                        "Continuing with single monitor mode."
+                        f"Error detecting monitors: {str(e)}"
                     )
+                    return
             
-            self.status_var.set("Select area and press Enter")
+            self.screen_capture.ensure_screen_capture_permission()
+            self.status_var.set(
+                "Select area on the primary display" if sys.platform == 'darwin'
+                else "Select area and press Enter"
+            )
             
             # Create selection window with monitor manager and settings
             self.selection_window = SelectionWindow(self.root, self.monitor_manager, self.settings)
@@ -766,6 +784,7 @@ class MainWindow:
                     bg="#f44336",
                     activebackground="#da190b"
                 )
+                self.root.after(100, self._poll_capture_worker)
             else:
                 messagebox.showerror("Error", "Failed to start capture")
                 self._cleanup_capture()
@@ -775,8 +794,30 @@ class MainWindow:
             messagebox.showerror("Error", f"Failed to begin capture: {str(e)}")
             self._cleanup_capture()
     
+    def _poll_capture_worker(self) -> None:
+        if not self.is_capturing or self._stopping_capture:
+            return
+        if not self.screen_capture.is_running:
+            self._stop_capture()
+        else:
+            self.root.after(100, self._poll_capture_worker)
+
     def _stop_capture(self) -> None:
-        """Stop capture process."""
+        """Keep Tk responsive until the bounded capture/OCR operation exits."""
+        if self._stopping_capture:
+            return
+        self._stopping_capture = True
+        self.screen_capture.request_stop()
+        self.start_button.config(state=tk.DISABLED, text="Stopping...")
+        self.status_var.set("Stopping capture...")
+        if self.capture_window:
+            self.capture_window.hide()
+        self._finish_stop_capture()
+
+    def _finish_stop_capture(self) -> None:
+        if self.screen_capture.is_running:
+            self.root.after(100, self._finish_stop_capture)
+            return
         try:
             self.logger.info("Stopping capture")
             
@@ -801,6 +842,12 @@ class MainWindow:
             self.logger.error(f"Error stopping capture: {e}")
             self.status_var.set(f"Error: {str(e)}")
             self._cleanup_capture()
+        if self.screen_capture.last_error:
+            self.status_var.set(f"Capture failed: {self.screen_capture.last_error}")
+            if not getattr(self, '_shutting_down', False):
+                messagebox.showerror("Capture Failed", self.screen_capture.last_error)
+        if getattr(self, '_shutting_down', False):
+            self.on_closing()
     
     def _process_capture_file(self, filepath: str) -> None:
         """Process the captured file."""
@@ -843,7 +890,11 @@ class MainWindow:
     
     def _cleanup_capture(self) -> None:
         """Clean up after capture."""
+        if self.capture_window:
+            self.capture_window.destroy()
+            self.capture_window = None
         self.is_capturing = False
+        self._stopping_capture = False
         self.capture_area = None
         self.interval_status_var.set("Interval: --")
         
@@ -1031,6 +1082,7 @@ class MainWindow:
     
     def _show_about(self):
         """Show About dialog with information from version.txt."""
+        shortcut = "in-app" if sys.platform == 'darwin' else "global"
         about_text = f"""{app_info.app_name}
 Version {app_info.version_string}
 
@@ -1040,7 +1092,7 @@ and subtitles from video conferencing applications.
 Developed by: {app_info.author}
 Website: {app_info.url}
 
-Note: CaptiOCR registers a global Ctrl+Q hotkey to stop
+Note: CaptiOCR registers an {shortcut} Ctrl+Q hotkey to stop
 capture. See Help → Privacy & Security for details.
 
 © {datetime.now().year} - OCR caption capture solution"""
@@ -1051,11 +1103,10 @@ capture. See Help → Privacy & Security for details.
         """Show a Privacy & Security disclosure dialog."""
         disclosure = (
             "Privacy & Security disclosure\n\n"
-            "Global hotkey:\n"
-            "  CaptiOCR registers a system-wide Ctrl+Q hotkey via the\n"
-            "  'keyboard' Python module so capture can be stopped even\n"
-            "  when the CaptiOCR window is not focused. The application\n"
-            "  does NOT log, store, or transmit any keystrokes; only the\n"
+            "Hotkey:\n"
+            "  Ctrl+Q is system-wide on Windows. On macOS it works\n"
+            "  only while a CaptiOCR window has focus. The application\n"
+            "  does NOT log, store, or transmit keystrokes; only the\n"
             "  Ctrl+Q event is observed.\n\n"
             "Screen capture:\n"
             "  Only the rectangular region you select is captured. OCR\n"
@@ -1191,6 +1242,7 @@ capture. See Help → Privacy & Security for details.
             # Stop any active capture (skip Save As dialog during shutdown)
             if self.is_capturing:
                 self._stop_capture()
+                return
 
             # Clean up global hotkeys
             if keyboard is not None:

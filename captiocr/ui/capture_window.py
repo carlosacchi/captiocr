@@ -72,7 +72,10 @@ class CaptureWindow(BaseWindow):
                 self.window.attributes('-alpha', CAPTURE_OVERLAY_ALPHA_MACOS)
                 self._true_transparency = True
             except tk.TclError as e:
-                self.logger.debug(f"True transparency unavailable: {e}")
+                raise RuntimeError(
+                    "macOS capture overlay transparency is unavailable. "
+                    "Capture was not started because the overlay would obscure the text."
+                ) from e
         if not self._true_transparency:
             self.window.attributes('-alpha', CAPTURE_WINDOW_ALPHA)
             self.window.configure(bg=CAPTURE_WINDOW_COLOR)

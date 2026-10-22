@@ -41,13 +41,16 @@ tesseract_bin = find_tesseract()
 if tesseract_bin:
     binaries.append((tesseract_bin, '.'))
     # Homebrew layout: <prefix>/bin/tesseract and <prefix>/share/tessdata
-    tessdata_dir = Path(tesseract_bin).parent.parent / 'share' / 'tessdata'
-    if tessdata_dir.is_dir():
-        datas.append((str(tessdata_dir), 'tessdata'))
-    else:
-        print(f"WARNING: tessdata not found at {tessdata_dir}; languages must be downloaded at runtime")
+    candidates = (
+        Path(tesseract_bin).parent / 'tessdata',
+        Path(tesseract_bin).parent.parent / 'share' / 'tessdata',
+    )
+    tessdata_dir = next((path for path in candidates if (path / 'eng.traineddata').is_file()), None)
+    if tessdata_dir is None:
+        raise RuntimeError("English tessdata is required for a self-contained macOS build")
+    datas.append((str(tessdata_dir), 'tessdata'))
 else:
-    print("WARNING: tesseract binary not found — app will require a system Tesseract install")
+    raise RuntimeError("Tesseract is required for a self-contained macOS build")
 
 # Optional resources folder prepared by scripts/build_macos.sh (icon.png etc.)
 if os.path.isdir('build_macos/resources'):

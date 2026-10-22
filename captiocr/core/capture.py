@@ -11,6 +11,7 @@ from typing import Optional, Tuple, Callable
 from collections import deque
 from datetime import datetime
 import logging
+from pathlib import Path
 
 try:
     from PIL import Image, ImageGrab
@@ -51,11 +52,12 @@ class ScreenCapture:
         self.capture_thread: Optional[threading.Thread] = None
         self.capture_stop_flag = False
         self.stop_event = threading.Event()
+        self.last_error: Optional[str] = None
         
         # File management
         self.file_manager = FileManager()
         self.current_capture_timestamp: Optional[str] = None
-        self.output_file_path: Optional[str] = None
+        self.output_file_path: Optional[Path] = None
         
         # Text history
         self.text_history = deque(maxlen=5)
@@ -78,7 +80,32 @@ class ScreenCapture:
         self.capture_area = area
         self.logger.info(f"Capture area set to: {area}")
 
-    def _grab_macos(self) -> Optional[Image.Image]:
+    @property
+    def is_running(self) -> bool:
+        return self.capture_thread is not None and self.capture_thread.is_alive()
+
+    @staticmethod
+    def ensure_screen_capture_permission() -> None:
+        """Request macOS permission before starting the capture worker."""
+        if sys.platform != 'darwin':
+            return
+        import ctypes
+        core_graphics = ctypes.CDLL(
+            '/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics'
+        )
+        core_graphics.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        core_graphics.CGPreflightScreenCaptureAccess.argtypes = []
+        if not core_graphics.CGPreflightScreenCaptureAccess():
+            core_graphics.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
+            core_graphics.CGRequestScreenCaptureAccess.argtypes = []
+            core_graphics.CGRequestScreenCaptureAccess()
+            raise RuntimeError(
+                "Screen Recording permission is required. Enable CaptiOCR (or your "
+                "terminal when running from source) in System Settings > Privacy & "
+                "Security > Screen & System Audio Recording, then restart the app."
+            )
+
+    def _grab_macos(self) -> Image.Image:
         """
         Grab the capture area on macOS at full Retina resolution.
 
@@ -88,48 +115,45 @@ class ScreenCapture:
         because Pillow resizes the result back down to point size, which
         would halve the OCR resolution on Retina displays.
 
-        The area is clamped to the visible screen so a window dragged
-        partially off-screen does not make the grab fail.
-
-        Returns:
-            PIL Image of the region, or None if the grab failed/off-screen.
+        Only the primary display is supported. Reject off-screen regions
+        rather than silently losing part of the selected text.
         """
+        if self.capture_area is None:
+            raise RuntimeError("No capture area selected")
         x1, y1, x2, y2 = self.capture_area
         if self.monitor_manager:
             vx, vy, vw, vh = self.monitor_manager.get_virtual_screen_bounds()
-            x1, y1 = max(x1, vx), max(y1, vy)
-            x2, y2 = min(x2, vx + vw), min(y2, vy + vh)
+            if x1 < vx or y1 < vy or x2 > vx + vw or y2 > vy + vh:
+                raise RuntimeError(
+                    "Keep the entire capture area on the primary display. "
+                    "macOS currently supports one display only."
+                )
 
         if x2 - x1 < 10 or y2 - y1 < 10:
-            self.logger.warning(
-                f"Capture area {self.capture_area} is (almost) entirely off-screen, skipping frame"
-            )
-            return None
+            raise RuntimeError("The capture area is too small")
 
         fd, filepath = tempfile.mkstemp(suffix='.png')
         os.close(fd)
         try:
-            subprocess.run(
-                ['screencapture', '-x', '-R', f'{x1},{y1},{x2 - x1},{y2 - y1}', filepath],
+            result = subprocess.run(
+                ['/usr/sbin/screencapture', '-x', '-R', f'{x1},{y1},{x2 - x1},{y2 - y1}', filepath],
                 capture_output=True,
-                timeout=15,
+                text=True,
+                timeout=5,
             )
-            image = Image.open(filepath)
-            image.load()
-            return image
-        except Exception as e:
-            self.logger.error(f"screencapture grab failed: {e}")
-            try:
-                # Fallback: Pillow's grab (point-resolution, but works)
-                return ImageGrab.grab(bbox=(x1, y1, x2, y2))
-            except Exception as e2:
-                self.logger.error(f"Fallback grab also failed: {e2}")
-                return None
+            if result.returncode:
+                raise RuntimeError(
+                    f"Screen capture failed ({result.returncode}): {result.stderr.strip()}. "
+                    "Check Screen Recording permission and the selected display."
+                )
+            with Image.open(filepath) as image:
+                return image.copy()
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError("Screen capture timed out after 5 seconds") from e
+        except OSError as e:
+            raise RuntimeError(f"Could not read the captured screen image: {e}") from e
         finally:
-            try:
-                os.unlink(filepath)
-            except OSError:
-                pass
+            os.unlink(filepath)
     
     def start_capture(self, language: str = "eng", caption_mode: bool = False) -> bool:
         """
@@ -146,14 +170,19 @@ class ScreenCapture:
             self.logger.error("No capture area set")
             return False
         
-        if self.capture_thread and self.capture_thread.is_alive():
+        if self.is_running:
             self.logger.warning("Capture already in progress")
             return False
         
+        self.ensure_screen_capture_permission()
+
         # Reset state
         self.capture_stop_flag = False
         self.stop_event.clear()
         self.text_history.clear()
+        self.last_error = None
+        self.last_monitor_check = 0.0
+        self.monitor_check_failures = 0
         
         # Create output file
         self.current_capture_timestamp = datetime.now().strftime(TIMESTAMP_FORMAT)
@@ -182,6 +211,11 @@ class ScreenCapture:
         self.logger.info(f"Capture started with language: {language}")
         return True
     
+    def request_stop(self) -> None:
+        """Signal the worker without blocking the Tk event loop."""
+        self.capture_stop_flag = True
+        self.stop_event.set()
+
     def stop_capture(self) -> Optional[str]:
         """
         Stop the capture process.
@@ -191,23 +225,12 @@ class ScreenCapture:
         """
         self.logger.info("Stopping capture...")
 
-        # Set stop flags
-        self.capture_stop_flag = True
-        self.stop_event.set()
-
-        # Wait for thread to finish
-        if self.capture_thread and self.capture_thread.is_alive():
-            self.logger.debug("Waiting for capture thread to finish...")
-            self.capture_thread.join(timeout=5.0)
-            if self.capture_thread.is_alive():
-                self.logger.warning("Capture thread did not terminate in time - file may be incomplete")
+        self.request_stop()
+        if self.is_running:
+            raise RuntimeError("Capture is still stopping; wait before saving or restarting")
 
         self.capture_thread = None
-
-        # Ensure output file is fully written before returning
-        import time
         if self.output_file_path and self.output_file_path.exists():
-            time.sleep(0.5)  # Brief delay to ensure file is flushed to disk
             self.logger.info(f"Capture stopped successfully, file: {self.output_file_path}")
 
         # Return the output file path
@@ -245,12 +268,11 @@ class ScreenCapture:
                 return
 
             while not self.capture_stop_flag:
+                frame_started = time.monotonic()
                 try:
                     # Validate capture area (check for monitor disconnection)
                     if not self._validate_capture_area():
-                        self.logger.warning("Capture area no longer valid, stopping capture")
-                        self.capture_stop_flag = True
-                        break
+                        raise RuntimeError("Capture area is no longer on a supported display")
 
                     # Capture screenshot
                     x1, y1, x2, y2 = self.capture_area
@@ -278,9 +300,6 @@ class ScreenCapture:
                         # Native grab: correct point coordinates, full Retina
                         # resolution, area clamped to the visible screen
                         screenshot = self._grab_macos()
-                        if screenshot is None:
-                            self.stop_event.wait(timeout=capture_interval)
-                            continue
                     elif needs_multi_monitor_capture:
                         try:
                             screenshot = ImageGrab.grab(bbox=self.capture_area, all_screens=True)
@@ -302,8 +321,7 @@ class ScreenCapture:
                                 else:
                                     raise Exception("No monitor manager available for coordinate conversion")
                             except Exception as e2:
-                                self.logger.error(f"All capture methods failed: {e2}")
-                                continue
+                                raise RuntimeError(f"All capture methods failed: {e2}") from e2
                     else:
                         # Single monitor setup - standard capture
                         self.logger.debug(
@@ -311,11 +329,21 @@ class ScreenCapture:
                         )
                         screenshot = ImageGrab.grab(bbox=self.capture_area)
 
+                    if self.stop_event.is_set():
+                        break
+                    acquisition_seconds = time.monotonic() - frame_started
                     # Optimize image if needed
                     screenshot = self.ocr_processor.optimize_image_for_ocr(screenshot)
 
                     # Perform OCR
+                    ocr_started = time.monotonic()
                     raw_text = self.ocr_processor.process_image(screenshot, language, caption_mode)
+                    self.logger.debug(
+                        "Frame %s: acquisition=%.3fs, OCR=%.3fs",
+                        screenshot.size, acquisition_seconds, time.monotonic() - ocr_started,
+                    )
+                    if self.stop_event.is_set():
+                        break
                     self.logger.debug(f"Raw OCR result (length: {len(raw_text)}): '{raw_text[:100]}...'")
                     metrics['total_ocr_frames'] += 1
 
@@ -356,12 +384,14 @@ class ScreenCapture:
                         if similar_captures_count > self.capture_config.max_similar_captures:
                             capture_interval = self.capture_config.increase_interval()
 
-                    # Sleep based on current interval, wake immediately on stop signal
-                    self.stop_event.wait(timeout=capture_interval)
-
                 except Exception as e:
-                    self.logger.error(f"Error in capture iteration: {e}")
-                    self.stop_event.wait(timeout=1)
+                    self.last_error = str(e)
+                    self.logger.exception("Capture stopped after a frame failure")
+                    self.request_stop()
+                finally:
+                    if not self.stop_event.is_set():
+                        elapsed = time.monotonic() - frame_started
+                        self.stop_event.wait(timeout=max(0.05, capture_interval - elapsed))
 
             self.logger.info(
                 f"Capture loop ended. Metrics: "
@@ -373,9 +403,10 @@ class ScreenCapture:
             )
 
         except Exception as e:
-            self.logger.error(f"Critical error in capture loop: {e}")
-            if self.on_status_update:
-                self.on_status_update(f"Capture error: {str(e)}")
+            self.last_error = str(e)
+            self.logger.exception("Critical error in capture loop")
+        finally:
+            self.request_stop()
     
     
     def _validate_capture_area(self) -> bool:

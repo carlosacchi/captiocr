@@ -17,6 +17,7 @@ cd "$(dirname "$0")/.."
 
 VERSION="${1:-$(head -n 1 version.txt | tr -d '[:space:]')}"
 VERSION="${VERSION#v}"
+test "$VERSION" = "$(head -n 1 version.txt | tr -d '[:space:]')"
 echo "==> Building CaptiOCR.app version ${VERSION}"
 
 # --- Locate Tesseract -------------------------------------------------------
@@ -77,7 +78,8 @@ if [ -x "${BUNDLED_TESSERACT}" ]; then
     echo "==> Verifying bundled tesseract"
     "${BUNDLED_TESSERACT}" --version | head -n 1
 else
-    echo "WARNING: bundled tesseract binary not found in app bundle"
+    echo "ERROR: bundled tesseract binary not found in app bundle" >&2
+    exit 1
 fi
 
 echo "==> Done: dist/CaptiOCR.app"

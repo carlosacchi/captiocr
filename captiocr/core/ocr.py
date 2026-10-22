@@ -224,7 +224,8 @@ class OCRProcessor:
                 [self.resolved_cmd or TESSERACT_CMD, "--version"],
                 capture_output=True,
                 text=True,
-                startupinfo=startupinfo
+                startupinfo=startupinfo,
+                timeout=10,
             )
             
             if result.returncode == 0 and result.stdout:
@@ -369,27 +370,33 @@ class OCRProcessor:
             text = pytesseract.image_to_string(
                 image,
                 lang=lang_code,
-                config=config
+                config=config,
+                timeout=10,
             ).strip()
             
             return text
             
-        except Exception as e:
+        except (pytesseract.TesseractError, RuntimeError, OSError) as e:
             self.logger.error(f"Error processing image: {e}")
-            return ""
+            raise RuntimeError(f"OCR failed: {e}") from e
     
     def optimize_image_for_ocr(self, image: Image.Image, 
-                               max_dimension: int = 1000) -> Image.Image:
+                               max_dimension: Optional[int] = None) -> Image.Image:
         """
         Optimize image for better OCR results.
         
         Args:
             image: PIL Image object
-            max_dimension: Maximum dimension (width or height) in pixels
+            max_dimension: Explicit resize limit. macOS preserves native pixels
+                by default; other platforms retain their existing 1000px policy.
             
         Returns:
             Optimized image
         """
+        if max_dimension is None:
+            if sys.platform == 'darwin':
+                return image
+            max_dimension = 1000
         try:
             # Check if resizing is needed
             width, height = image.size

@@ -140,6 +140,8 @@ def _resolve_writable_dir(name: str) -> Path:
     next to the application (for backward compatibility with installs that
     pre-date the per-user data layout). New installs use ``USER_DATA_PATH``.
     """
+    if os.environ.get("CAPTIOCR_USER_DATA"):
+        return USER_DATA_PATH / name
     legacy = APP_PATH / name
     try:
         if legacy.exists() and any(legacy.iterdir()):
@@ -208,5 +210,5 @@ TESSERACT_INSTALLER_TRUSTED_HOSTS = (
 TESSERACT_INSTALLER_MIN_SIZE_BYTES = 5_000_000
 
 # Update Check Configuration
-GITHUB_RELEASES_API = "https://api.github.com/repos/CarloSacchi/CaptiOCR/releases/latest"
-GITHUB_RELEASES_URL = "https://github.com/CarloSacchi/CaptiOCR/releases/latest"
+GITHUB_RELEASES_API = "https://api.github.com/repos/CarloSacchi/CaptiOCR/releases"
+GITHUB_RELEASES_URL = "https://github.com/CarloSacchi/CaptiOCR/releases"

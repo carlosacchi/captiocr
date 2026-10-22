@@ -108,10 +108,15 @@ class MonitorManager:
         old_count = len(self.monitors)
         self.monitors.clear()
         
+        if sys.platform == 'darwin':
+            try:
+                self._add_darwin_monitor()
+                return True
+            except (ImportError, RuntimeError, ValueError) as e:
+                self.logger.error(f"Could not detect the primary macOS display: {e}")
+                return False
         if sys.platform != 'win32':
             self._add_default_monitor()
-            if sys.platform == 'darwin':
-                self._detect_darwin_scale()
             new_count = len(self.monitors)
             self.logger.info(f"Monitor refresh: {old_count} -> {new_count} monitor(s) (non-Windows)")
             return new_count > 0
@@ -332,33 +337,31 @@ class MonitorManager:
         except Exception as e:
             self.logger.error(f"Error creating default monitor: {e}")
 
-    def _detect_darwin_scale(self) -> None:
-        """
-        Detect the Retina backing scale factor on macOS.
-
-        Tk reports coordinates in points while screenshots are taken in
-        physical pixels, so the ratio between the two is needed to convert
-        the selected area into screenshot coordinates. Taking a screenshot
-        here also triggers the Screen Recording permission prompt early,
-        at startup, instead of mid-capture.
-        """
-        if not self.monitors:
-            return
-        try:
-            from PIL import ImageGrab
-            screenshot = ImageGrab.grab()
-            monitor = self.monitors[0]
-            if monitor.width > 0 and screenshot.width > 0:
-                scale = screenshot.width / monitor.width
-                if scale >= 1.0:
-                    monitor.scale_factor = scale
-                    monitor.dpi = int(round(self.DEFAULT_DPI * scale))
-                    self.logger.info(
-                        f"macOS backing scale detected: {scale:.2f} "
-                        f"(screen {monitor.width}pt -> {screenshot.width}px)"
-                    )
-        except Exception as e:
-            self.logger.warning(f"Could not detect macOS backing scale: {e}")
+    def _add_darwin_monitor(self) -> None:
+        """Describe the primary display in Tk/screencapture points, without a screenshot."""
+        from AppKit import NSScreen
+        screens = NSScreen.screens()
+        if not screens:
+            raise RuntimeError("No display is available")
+        # screens[0] is the menu-bar display; mainScreen() follows keyboard focus.
+        screen = screens[0]
+        frame = screen.frame()
+        visible = screen.visibleFrame()
+        scale = float(screen.backingScaleFactor())
+        width, height = int(frame.size.width), int(frame.size.height)
+        if width <= 0 or height <= 0 or scale <= 0:
+            raise ValueError("Invalid primary display geometry")
+        self.monitors.append(MonitorInfo(
+            handle=0, name="Primary display (macOS single-display mode)", primary=True,
+            x=0, y=0, width=width, height=height,
+            work_x=int(visible.origin.x - frame.origin.x),
+            work_y=int(frame.origin.y + frame.size.height - visible.origin.y - visible.size.height),
+            work_width=int(visible.size.width), work_height=int(visible.size.height),
+            dpi=round(self.DEFAULT_DPI * scale), scale_factor=scale,
+        ))
+        self.logger.info("macOS primary display: %sx%s points, backing scale %.2f", width, height, scale)
+        if len(screens) > 1:
+            self.logger.warning("Additional displays detected but unsupported; using the primary display only")
 
     def get_monitor_from_point(self, x: int, y: int) -> Optional[MonitorInfo]:
         """

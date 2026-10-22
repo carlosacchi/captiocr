@@ -174,3 +174,6 @@ security_todo*
 !requirements.txt
 # macOS build staging (icons, resources prepared by scripts/build_macos.sh)
 /build_macos/
+AGENTS.md
+CLAUDE.md
+/_archive/
