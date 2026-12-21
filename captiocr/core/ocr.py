@@ -47,6 +47,7 @@ class OCRProcessor:
     def __init__(self):
         """Initialize OCR processor."""
         self.logger = logging.getLogger('CaptiOCR.OCRProcessor')
+        self.last_confidence: Optional[float] = None
         self.tesseract_initialized = False
         self.resolved_cmd: Optional[str] = None
         self.initialize_tesseract()
@@ -185,9 +186,10 @@ class OCRProcessor:
                 [self.resolved_cmd or TESSERACT_CMD, "--version"],
                 capture_output=True,
                 text=True,
-                startupinfo=startupinfo
+                startupinfo=startupinfo,
+                timeout=5
             )
-            
+
             if result.returncode == 0 and result.stdout:
                 return result.stdout.strip().split('\n')[0]
             return None
@@ -293,6 +295,26 @@ class OCRProcessor:
         else:
             return OCR_CONFIG_GENERAL
     
+    @staticmethod
+    def _read_words(tsv: str):
+        """Read Tesseract word rows verbatim, including low-confidence words."""
+        words, scores = [], []
+        lines = tsv.splitlines()
+        if not lines or not lines[0].endswith("conf\ttext"):
+            raise ValueError("Unexpected OCR data format")
+        for line in lines[1:]:
+            fields = line.split("\t", 11)
+            if fields[0] != "5":
+                continue
+            if len(fields) != 12:
+                raise ValueError("Incomplete word row")
+            if fields[11].strip():
+                words.append(fields[11])
+                score = float(fields[10])
+                if 0 <= score <= 100:
+                    scores.append(score)
+        return " ".join(words), sum(scores) / len(scores) if scores else None
+
     def process_image(self, image: Image.Image, lang_code: str = "eng", 
                       caption_mode: bool = False) -> str:
         """
@@ -325,18 +347,17 @@ class OCRProcessor:
             config = self.get_ocr_config(caption_mode)
             self.logger.debug(f"Using OCR config: '{config}' for caption_mode={caption_mode}")
             
-            # Perform OCR
-            text = pytesseract.image_to_string(
-                image,
-                lang=lang_code,
-                config=config
-            ).strip()
-            
-            return text
-            
+            self.last_confidence = None
+            try:
+                data = pytesseract.image_to_data(image, lang=lang_code, config=config, timeout=10)
+                text, self.last_confidence = self._read_words(data)
+                return text
+            except (ValueError, FileNotFoundError, pytesseract.TesseractError) as exc:
+                self.logger.warning("OCR confidence unavailable (%s)", type(exc).__name__)
+                return pytesseract.image_to_string(image, lang=lang_code, config=config, timeout=10).strip()
+
         except Exception as e:
-            self.logger.error(f"Error processing image: {e}")
-            return ""
+            raise RuntimeError("Tesseract failed or timed out") from e
     
     def optimize_image_for_ocr(self, image: Image.Image, 
                                max_dimension: int = 1000) -> Image.Image:

@@ -81,9 +81,9 @@ class BaseWindow:
         if self._destroyed:
             return
         
+        exists = self._window_exists()
         self._destroyed = True
-        
-        if self.window and self._window_exists():
+        if exists:
             try:
                 # Best-effort unbind — do not let failures prevent destroy
                 try:

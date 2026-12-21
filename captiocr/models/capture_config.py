@@ -4,6 +4,7 @@ Data models for capture configuration.
 from dataclasses import dataclass, field
 from typing import Optional, Callable
 import logging
+import math
 
 from ..config.constants import (
     DEFAULT_MIN_CAPTURE_INTERVAL,
@@ -32,6 +33,8 @@ class CaptureConfig:
     max_capture_interval: float = DEFAULT_MAX_CAPTURE_INTERVAL
     current_interval: float = DEFAULT_MIN_CAPTURE_INTERVAL
     max_similar_captures: int = MAX_SIMILAR_CAPTURES
+
+    visual_polling: bool = False
 
     # Delta extraction sensitivity parameters
     min_delta_words: int = DEFAULT_MIN_DELTA_WORDS
@@ -62,6 +65,8 @@ class CaptureConfig:
     
     def _validate_intervals(self) -> None:
         """Validate interval values."""
+        if not all(math.isfinite(x) for x in (self.min_capture_interval, self.max_capture_interval)):
+            raise ValueError("Intervals must be finite")
         if self.min_capture_interval >= self.max_capture_interval:
             raise ValueError("Minimum interval must be smaller than maximum interval")
         if self.min_capture_interval < 0.5:
@@ -202,6 +207,7 @@ class CaptureConfig:
             Dictionary representation
         """
         return {
+            'visual_polling': self.visual_polling,
             'min_capture_interval': self.min_capture_interval,
             'max_capture_interval': self.max_capture_interval,
             'max_similar_captures': self.max_similar_captures,
@@ -222,6 +228,7 @@ class CaptureConfig:
         Args:
             config_dict: Dictionary with configuration values
         """
+        self.visual_polling = config_dict.get("visual_polling") is True
         if 'min_capture_interval' in config_dict and 'max_capture_interval' in config_dict:
             self.set_intervals(
                 config_dict['min_capture_interval'],

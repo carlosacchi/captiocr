@@ -106,7 +106,7 @@ class SelectionWindow(BaseWindow):
         
         # Don't use grab_set() as it can interfere with key events
         # Update window and give focus time to settle
-        self.window.update()
+        self.window.update_idletasks()
         self.window.after(100, lambda: self.window.focus_force())
         
         # Show window
@@ -179,6 +179,7 @@ Press Enter to confirm selection."""
         screen_x = event.x + self.virtual_bounds[0]
         screen_y = event.y + self.virtual_bounds[1]
         
+        self.selection_area = None
         self.start_x = screen_x
         self.start_y = screen_y
         
@@ -285,17 +286,20 @@ Press Enter to confirm selection."""
         physical_width = logical_width  # These are actually physical pixels now
         physical_height = logical_height
         
-        # Validate minimum size
+        error = None
         if physical_width < MIN_CAPTURE_AREA_SIZE or physical_height < MIN_CAPTURE_AREA_SIZE:
+            error = f"Minimum size is {MIN_CAPTURE_AREA_SIZE} × {MIN_CAPTURE_AREA_SIZE} pixels."
+        elif self.monitor_manager and not self.monitor_manager.validate_capture_area(capture_area):
+            error = "Keep the whole selection on visible displays."
+        if error:
+            self.canvas.delete("error")
             self.canvas.create_text(
-                self.screen_width // 2,
-                self.screen_height // 2,
-                text=f"Selected area too small!\nMinimum {MIN_CAPTURE_AREA_SIZE}×{MIN_CAPTURE_AREA_SIZE} pixels\nYour selection: {physical_width}×{physical_height} pixels",
-                fill='red', font=('Arial', 16, 'bold'), tags="error"
+                center_x - self.virtual_bounds[0], center_y - self.virtual_bounds[1],
+                text=error, fill="white", font=("Segoe UI", 13, "bold"), tags="error"
             )
             self.window.after(3000, lambda: self.canvas.delete("error"))
             return
-        
+
         self.logger.info(
             f"Selection confirmed:\n"
             f"  Screen coords: {self.selection_area}\n"
@@ -310,36 +314,12 @@ Press Enter to confirm selection."""
             self.logger.debug(f"Could not release grab (may not have been set): {e}")
         self.window.withdraw()
 
-        # Fire the callback with coordinates (already physical due to DPI awareness)
+        self.window.after(50, self.destroy)
         if self.on_selection_complete:
             self.on_selection_complete(capture_area, scale_factor)
 
-        # Clean up after a moment
-        self.window.after(50, self.destroy)
-
     def _on_cancel(self, event=None) -> None:
-        """Handle selection cancellation."""
-        self.logger.info("Selection cancelled")
-        
-        try:
-            # Hide window first
-            if self.window:
-                self.window.withdraw()
-            
-            # Call the callback before destroying (like original)
-            if self.on_selection_cancelled:
-                self.on_selection_cancelled()
-            
-            # Then destroy the window after a short delay
-            if self.window:
-                self.window.after(10, self.destroy)
-            
-        except Exception as e:
-            self.logger.error(f"Error in cancel: {e}")
-            # Force destruction on error
-            try:
-                if self.window:
-                    self.window.destroy()
-                    self.window = None
-            except Exception:
-                pass
+        self.hide()
+        self.window.after(10, self.destroy)
+        if self.on_selection_cancelled:
+            self.on_selection_cancelled()

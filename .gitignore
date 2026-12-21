@@ -150,25 +150,24 @@ Pods/
 DerivedData/
 
 # Custom
-_do_not_upload/
 /logs/
 /captures/
 /config/
 /tessdata/
 /resources/
-legacy_temp/
-notes_and_drafts/
 *.json
 *.traineddata
-claude.txt
-things_to_*
 about.txt
 CaptiOCR_old.py
-claude.md
-AlwaysOnTopIssue.txt
-analysis_raw_capture_pipeline.md
 .codex
-security_todo*
+CLAUDE.md
+AGENTS.md
+
+# Dev-only notes, drafts, and scratch files (kept locally, never published)
+/_archive/
 
 # Explicitly include
 !requirements.txt
+
+# Generated macOS packaging resources can remain after switching branches.
+/build_macos/

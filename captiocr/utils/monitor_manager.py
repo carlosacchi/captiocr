@@ -383,34 +383,27 @@ class MonitorManager:
     
     def validate_capture_area(self, capture_area: Tuple[int, int, int, int]) -> bool:
         """
-        Validate that a capture area is still valid (monitor not disconnected).
-
-        Checks whether the center of the capture area falls within the bounds
-        of any currently detected monitor. Unlike get_monitor_from_point (which
-        falls back to the primary monitor for general use), this method performs
-        a strict bounds check with no fallback.
-
-        Args:
-            capture_area: Tuple of (x1, y1, x2, y2)
-
-        Returns:
-            True if area is still valid
+        Require full coverage by the union of displays, including negative origins.
+        Sweep vertical strips to handle gaps, overlaps and mirrored screens.
         """
         if not capture_area or not self.monitors:
             return False
+        left, top, right, bottom = capture_area
+        if right <= left or bottom <= top:
+            return False
+        edges = {left}
+        for m in self.monitors:
+            edges.update(x for x in (m.x, m.x + m.width) if left < x < right)
+        for x in edges:
+            covered = top
+            for y, end in sorted((m.y, m.y + m.height) for m in self.monitors if m.x <= x < m.x + m.width):
+                if y > covered:
+                    break
+                covered = max(covered, end)
+            if covered < bottom:
+                return False
+        return True
 
-        x1, y1, x2, y2 = capture_area
-        center_x = (x1 + x2) // 2
-        center_y = (y1 + y2) // 2
-
-        # Strict bounds check: point must actually be inside a monitor
-        for monitor in self.monitors:
-            if (monitor.x <= center_x < monitor.x + monitor.width and
-                    monitor.y <= center_y < monitor.y + monitor.height):
-                return True
-
-        return False
-    
     def get_monitor_count(self) -> int:
         """Get the number of detected monitors."""
         return len(self.monitors)

@@ -1,0 +1,11 @@
+Windows preview
+
+- Keep short replies, changed numbers and conflicting OCR readings. Deduplication now uses ordered word overlap and preserves uncertain corrections with context. Some passages can appear more than once.
+- Move the area by dragging the timer. Redraw it on a connected display without splitting the RAW file. Press Enter to confirm or Esc to restore the previous area.
+- Pause and resume the same session. Capture is suspended during selection and movement. The timer shows active time.
+- Select Captions or Document in the compact main window. The OCR score is average word confidence and never controls which words are saved.
+- Enable optional pixel checks in capture interval settings to skip OCR on identical frames. Existing profiles keep normal adaptive timing.
+- Reprocess RAW files from the File menu with current or recorded settings. Existing transcripts are preserved.
+- Finish active work before saving and omit caption excerpts from debug logs.
+
+Review important wording against RAW. Captions may change between samples and OCR can misread text. This preview targets Windows only. The macOS download remains on its separate release channel.

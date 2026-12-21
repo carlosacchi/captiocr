@@ -19,9 +19,8 @@ TESSERACT_CMD = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
 TESSDATA_PREFIX = r'C:\Program Files\Tesseract-OCR\tessdata'
 
 # Window Configuration
-MAIN_WINDOW_WIDTH = 250
-MAIN_WINDOW_HEIGHT = 400
-MAIN_WINDOW_ALPHA = 0.92
+MAIN_WINDOW_WIDTH = 352
+MAIN_WINDOW_HEIGHT = 420
 
 # Capture Configuration
 DEFAULT_MIN_CAPTURE_INTERVAL = 3.0  # seconds
@@ -38,10 +37,10 @@ DEFAULT_DELTA_BUFFER_THRESHOLD = 3  # Fragments to accumulate before flushing
 DEFAULT_INCREMENTAL_THRESHOLD = 0.7  # Percentage overlap for incremental detection (70%)
 
 # Post-Processing Configuration (ROVER + TF-IDF scoring pipeline)
-POST_PROCESS_EMIT_SCORE_THRESHOLD = 2.0   # Min aggregate novelty score to emit a frame
+POST_PROCESS_EMIT_SCORE_THRESHOLD = 2.0   # Reject low-scoring isolated border noise
 POST_PROCESS_FREQ_WINDOW_SIZE = 30        # Sliding window size (frames) for IDF frequency tracking
 POST_PROCESS_FRAME_CONSENSUS_WINDOW = 3   # Frame voting window: ROVER checks this many recent frames
-POST_PROCESS_MIN_SENTENCE_WORDS = 2       # Minimum words for a sentence to be considered meaningful
+POST_PROCESS_MIN_SENTENCE_WORDS = 2       # Minimum rolling overlap (legacy profile key)
 
 # Legacy post-processing constants — kept for backward compatibility with saved configs
 POST_PROCESS_DEDUP_ENTER_THRESHOLD = 0.82
@@ -49,10 +48,7 @@ POST_PROCESS_DEDUP_EXIT_THRESHOLD = 0.55
 POST_PROCESS_MIN_LENGTH_RATIO = 0.60
 POST_PROCESS_MIN_NEW_WORDS = 3
 
-# UI Configuration
-CAPTURE_WINDOW_ALPHA = 0.1  # Semi-transparent - control frame visible, capture area distinguishable
-CAPTURE_WINDOW_COLOR = 'white'  # Using white for transparent effect
-CONTROL_FRAME_HEIGHT = 30  # pixels - increased to avoid overlap with capture area
+# Selection surface
 SELECTION_WINDOW_ALPHA = 0.5
 SELECTION_WINDOW_COLOR = 'black'
 

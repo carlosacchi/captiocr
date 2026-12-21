@@ -2,6 +2,7 @@
 Application settings and preferences management.
 """
 import json
+import tempfile
 import os
 from pathlib import Path
 from typing import Dict, Any, List
@@ -168,9 +169,17 @@ class Settings:
             
             profile_path = self.get_profile_path(profile_name)
             
-            with open(profile_path, 'w', encoding='utf-8') as f:
-                json.dump(settings_dict, f, indent=2, ensure_ascii=False)
-            
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", dir=profile_path.parent,
+                                                 encoding="utf-8", delete=False) as output:
+                    temporary = Path(output.name)
+                    json.dump(settings_dict, output, indent=2, ensure_ascii=False)
+                temporary.replace(profile_path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+
             self.logger.info(f"Settings saved to profile: {profile_name}")
             return True
             
@@ -316,6 +325,11 @@ class Settings:
         Args:
             settings_dict: Dictionary with settings values
         """
+        # Validate before altering the current profile.
+        capture = CaptureConfig()
+        capture.from_dict(settings_dict)
+        capture.on_interval_change = self.capture_config.on_interval_change
+
         # Load basic settings
         self.language = settings_dict.get('language', self.language)
         self.debug_enabled = settings_dict.get('debug_enabled', self.debug_enabled)
@@ -337,7 +351,7 @@ class Settings:
             self.logger.info(f"Loaded monitor config: {self.monitors}")
         
         # Load capture configuration
-        self.capture_config.from_dict(settings_dict)
+        self.capture_config = capture
     
     def apply_debug_mode(self) -> None:
         """Apply debug mode settings to the application."""
