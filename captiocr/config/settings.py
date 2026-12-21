@@ -2,12 +2,12 @@
 Application settings and preferences management.
 """
 import json
-import tempfile
-import os
-from pathlib import Path
-from typing import Dict, Any, List
-from datetime import datetime
 import logging
+import os
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any
 
 from ..config.constants import CONFIG_DIR
 from ..models.capture_config import CaptureConfig
@@ -120,7 +120,7 @@ class Settings:
             self.logger.info(f"Monitor config updated: Primary={self.monitors['primary']}, "
                            f"Secondary={self.monitors['secondary']}")
             
-        except Exception as e:
+        except (AttributeError, TypeError) as e:
             self.logger.error(f"Error updating monitor config: {e}")
     
     def get_scale_factor_for_coordinates(self, x: int, y: int) -> float:
@@ -183,7 +183,7 @@ class Settings:
             self.logger.info(f"Settings saved to profile: {profile_name}")
             return True
             
-        except Exception as e:
+        except (OSError, TypeError, ValueError) as e:
             self.logger.error(f"Error saving settings: {e}")
             return False
     
@@ -211,11 +211,11 @@ class Settings:
             self.logger.info(f"Settings loaded from profile: {profile_name}")
             return True
             
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError) as e:
             self.logger.error(f"Error loading settings: {e}")
             return False
     
-    def list_profiles(self) -> List[Dict[str, Any]]:
+    def list_profiles(self) -> list[dict[str, Any]]:
         """
         List all available settings profiles.
         
@@ -236,7 +236,7 @@ class Settings:
                 }
                 profiles.append(profile_info)
                 
-            except Exception as e:
+            except (OSError, ValueError, AttributeError) as e:
                 self.logger.warning(f"Error reading profile {file_path}: {e}")
         
         return sorted(profiles, key=lambda x: x['saved_date'], reverse=True)
@@ -297,11 +297,11 @@ class Settings:
                 self.logger.warning(f"Profile not found: {profile_name}")
                 return False
                 
-        except Exception as e:
+        except (OSError, ValueError) as e:
             self.logger.error(f"Error deleting profile: {e}")
             return False
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """
         Convert settings to dictionary.
         
@@ -318,7 +318,7 @@ class Settings:
             **self.capture_config.to_dict()
         }
     
-    def from_dict(self, settings_dict: Dict[str, Any]) -> None:
+    def from_dict(self, settings_dict: dict[str, Any]) -> None:
         """
         Load settings from dictionary.
         

@@ -1,27 +1,28 @@
 """
 Screen capture functionality.
 """
+from __future__ import annotations
+
 import json
-import time
-import threading
-from typing import Optional, Tuple, Callable
-from pathlib import Path
-from datetime import datetime
 import logging
+import threading
+import time
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
 
 try:
     from PIL import ImageGrab
 except ImportError as e:
-    logging.error(f"Required package not found: {e}")
+    logging.getLogger(__name__).error(f"Required package not found: {e}")
     raise
 
-from .ocr import OCRProcessor
-from .transcript import ALGORITHM, EVENT, create_unique, options, reprocess
-from .text_processor import TextProcessor
+from ..config.constants import APP_VERSION, CAPTURES_DIR, TIMESTAMP_FORMAT
 from ..models.capture_config import CaptureConfig
 from ..utils.file_manager import FileManager
-from ..config.constants import TIMESTAMP_FORMAT, APP_VERSION
-from ..config.constants import CAPTURES_DIR
+from .ocr import OCRProcessor
+from .text_processor import TextProcessor
+from .transcript import ALGORITHM, EVENT, create_unique, options, reprocess
 
 
 class ScreenCapture:
@@ -45,8 +46,8 @@ class ScreenCapture:
         self.logger = logging.getLogger('CaptiOCR.ScreenCapture')
         
         # Capture state
-        self.capture_area: Optional[Tuple[int, int, int, int]] = None
-        self.capture_thread: Optional[threading.Thread] = None
+        self.capture_area: tuple[int, int, int, int] | None = None
+        self.capture_thread: threading.Thread | None = None
         self.stop_event = threading.Event()
         self._changed = threading.Condition()
         self._holds = set()
@@ -57,14 +58,14 @@ class ScreenCapture:
         self.confidence = None
         self.last_error = None
         self.file_manager = FileManager()
-        self.current_capture_timestamp: Optional[str] = None
-        self.output_file_path: Optional[Path] = None
+        self.current_capture_timestamp: str | None = None
+        self.output_file_path: Path | None = None
 
         # Callbacks
-        self.on_text_captured: Optional[Callable[[str], None]] = None
-        self.on_status_update: Optional[Callable[[str], None]] = None
+        self.on_text_captured: Callable[[str], None] | None = None
+        self.on_status_update: Callable[[str], None] | None = None
     
-    def set_capture_area(self, area: Tuple[int, int, int, int]) -> None:
+    def set_capture_area(self, area: tuple[int, int, int, int]) -> None:
         """
         Set the screen area to capture.
         
@@ -183,7 +184,7 @@ class ScreenCapture:
             self.stop_event.set()
             self._changed.notify_all()
 
-    def stop_capture(self) -> Optional[str]:
+    def stop_capture(self) -> str | None:
         self.request_stop()
         if self.is_running:
             raise RuntimeError("Wait for capture to finish before saving")
@@ -204,9 +205,10 @@ class ScreenCapture:
     def _capture_loop(self, language: str, caption_mode: bool) -> None:
         """One writer per session. A hold or move invalidates outstanding screenshots."""
         generation = None
+        area = self.capture_area
         segment = self._segment
         previous = ""
-        counts = dict(screenshots=0, ocr=0, written=0, stale=0, skipped_static=0, errors=0)
+        counts = {"screenshots": 0, "ocr": 0, "written": 0, "stale": 0, "skipped_static": 0, "errors": 0}
         boundary = False
         deadline = time.monotonic() + 0.5
         errors = 0
@@ -300,7 +302,9 @@ class ScreenCapture:
                 deadline = max(time.monotonic() + 0.05, started + interval)
         except Exception as exc:
             self.last_error = "Capture stopped unexpectedly. Check the display, OCR engine and output folder."
-            self.logger.error("Capture stopped (%s)", type(exc).__name__)
+            # Keep the worker traceback without logging OCR data from exception messages.
+            failure = RuntimeError(type(exc).__name__).with_traceback(exc.__traceback__)
+            self.logger.error("Capture stopped", exc_info=failure)
         finally:
             self.request_stop()
             counts["active_seconds"] = self.elapsed_seconds
@@ -316,7 +320,7 @@ class ScreenCapture:
         with self.output_file_path.open("a", encoding="utf-8") as output:
             output.write(f"{EVENT}{json.dumps(event)}\n")
 
-    def process_capture_file(self, filepath: str, custom_name: Optional[str] = None) -> Optional[str]:
+    def process_capture_file(self, filepath: str, custom_name: str | None = None) -> str | None:
         name = f"{custom_name}_{Path(filepath).stem}" if custom_name else None
         result = reprocess(filepath, name)
         return str(result) if result else None

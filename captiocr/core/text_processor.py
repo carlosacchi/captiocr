@@ -1,19 +1,20 @@
 """
 Text processing and analysis utilities.
 """
-import re
-import math
+from __future__ import annotations
+
 import difflib
-from typing import List, Optional, Tuple
-from collections import deque, Counter
 import logging
+import math
+import re
+from collections import Counter, deque
 
 from ..config.constants import (
-    TEXT_SIMILARITY_THRESHOLD,
     POST_PROCESS_EMIT_SCORE_THRESHOLD,
-    POST_PROCESS_FREQ_WINDOW_SIZE,
     POST_PROCESS_FRAME_CONSENSUS_WINDOW,
+    POST_PROCESS_FREQ_WINDOW_SIZE,
     POST_PROCESS_MIN_SENTENCE_WORDS,
+    TEXT_SIMILARITY_THRESHOLD,
 )
 
 
@@ -21,7 +22,7 @@ class TextProcessor:
     """Process and analyze OCR text results."""
 
     def __init__(self, similarity_threshold: float = TEXT_SIMILARITY_THRESHOLD,
-                 incremental_threshold: Optional[float] = None):
+                 incremental_threshold: float | None = None):
         """
         Initialize text processor.
 
@@ -77,16 +78,19 @@ class TextProcessor:
         return bool(self._OVERLAY.fullmatch(text.strip()))
 
     def has_significant_new_content(self, new_text: str, previous_text: str,
-                                    threshold: Optional[float] = None) -> bool:
+                                    threshold: float | None = None) -> bool:
         """Even a single changed character can matter. Accept the legacy argument."""
         return bool(new_text.strip()) and new_text != previous_text
 
     # A missing qualifier is ambiguous even when the remaining words line up exactly.
     _QUALIFIERS = frozenset((
-        "non no mai senza solo se meno più not never without only if less more cannot must may "
-        "ne pas jamais sans seulement si moins plus ni nunca sin solo más menos "
-        "nicht kein keine nie ohne nur wenn weniger mehr não nunca sem apenas se menos mais"
-    ).split())
+        "non", "no", "mai", "senza", "solo", "se", "meno", "più",
+        "not", "never", "without", "only", "if", "less", "more", "cannot", "must", "may",
+        "ne", "pas", "jamais", "sans", "seulement", "si", "moins", "plus",
+        "ni", "nunca", "sin", "solo", "más", "menos",
+        "nicht", "kein", "keine", "nie", "ohne", "nur", "wenn", "weniger", "mehr",
+        "não", "nunca", "sem", "apenas", "se", "menos", "mais",
+    ))
 
     @staticmethod
     def _key(word: str) -> str:
@@ -138,7 +142,7 @@ class TextProcessor:
                 # A leading scroll is expected. Short qualifier deletions can invert a statement.
                 removed = previous[:end]
                 critical = any(
-                    w.casefold().strip(".,!?") in cls._QUALIFIERS or re.search(r"\d|n['’]t\b", w, re.I)
+                    w.casefold().strip(".,!?") in cls._QUALIFIERS or re.search(r"\d|n['’]t\b", w, re.IGNORECASE)
                     for w in removed[-3:]
                 )
                 if not critical and len(words) > len(previous) - end:
@@ -182,13 +186,13 @@ class TextProcessor:
         return h * 3600 + m * 60 + s
 
     def filter_duplicate_blocks_aggressive(
-        self, text_blocks: List[Tuple[str, str]],
+        self, text_blocks: list[tuple[str, str]],
         emit_score_threshold: float = POST_PROCESS_EMIT_SCORE_THRESHOLD,
         freq_window_size: int = POST_PROCESS_FREQ_WINDOW_SIZE,
         frame_window: int = POST_PROCESS_FRAME_CONSENSUS_WINDOW,
         min_sentence_words: int = POST_PROCESS_MIN_SENTENCE_WORDS,
         **legacy,
-    ) -> List[Tuple[str, str]]:
+    ) -> list[tuple[str, str]]:
         """Join rolling captions and preserve incompatible readings at their timestamps.
 
         Frequency and recent votes only control rejection of isolated border

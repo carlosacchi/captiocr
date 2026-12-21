@@ -1,16 +1,17 @@
 """
 Base window class for UI windows.
 """
-import tkinter as tk
-from typing import Optional, Tuple
-import logging
+from __future__ import annotations
+
 import gc
+import logging
+import tkinter as tk
 
 
 class BaseWindow:
     """Base class for all UI windows with common functionality."""
     
-    def __init__(self, parent: Optional[tk.Tk] = None, title: str = "Window"):
+    def __init__(self, parent: tk.Tk | None = None, title: str = "Window"):
         """
         Initialize base window.
         
@@ -20,7 +21,7 @@ class BaseWindow:
         """
         self.logger = logging.getLogger(f'CaptiOCR.{self.__class__.__name__}')
         self.parent = parent
-        self.window: Optional[tk.Toplevel] = None
+        self.window: tk.Toplevel | None = None
         self.title = title
         self._destroyed = False
     
@@ -73,7 +74,7 @@ class BaseWindow:
         
         try:
             return self.window.winfo_exists()
-        except Exception:
+        except (tk.TclError, RuntimeError):
             return False
     
     def destroy(self) -> None:
@@ -89,14 +90,14 @@ class BaseWindow:
                 try:
                     for event in self.window.bind():
                         self.window.unbind(event)
-                except Exception:
-                    pass
+                except (tk.TclError, RuntimeError) as exc:
+                    self.logger.debug("Window bindings already unavailable: %s", exc)
 
                 # Destroy the window (this also destroys all children)
                 self.window.destroy()
                 self.logger.debug(f"Window destroyed: {self.title}")
 
-            except Exception as e:
+            except (tk.TclError, RuntimeError) as e:
                 self.logger.error(f"Error destroying window: {e}")
             finally:
                 self.window = None
@@ -147,7 +148,7 @@ class BaseWindow:
         if self._window_exists():
             self.window.geometry(f"+{x}+{y}")
     
-    def get_position(self) -> Tuple[int, int]:
+    def get_position(self) -> tuple[int, int]:
         """
         Get window position.
         
@@ -179,5 +180,5 @@ class BaseWindow:
         if self._window_exists():
             try:
                 self.window.unbind(event)
-            except Exception:
-                pass
+            except (tk.TclError, RuntimeError) as exc:
+                self.logger.debug("Cannot remove binding %s: %s", event, exc)

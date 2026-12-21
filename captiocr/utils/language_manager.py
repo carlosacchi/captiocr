@@ -1,19 +1,22 @@
 """
 Language file management for Tesseract OCR.
 """
+from __future__ import annotations
+
 import json
+import logging
 import os
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
-import urllib.error
-from pathlib import Path
-from typing import Dict, Optional, Any
+from collections.abc import Callable
 from datetime import datetime
-import logging
+from http.client import HTTPException
+from pathlib import Path
+from typing import Any
 
 from ..config.constants import CONFIG_DIR, SUPPORTED_LANGUAGES, TESSDATA_DOWNLOAD_URL
-
 
 # Allow-list of language codes that can be downloaded. Restricting to the
 # codes the application actually advertises prevents path traversal via a
@@ -56,7 +59,7 @@ class LanguageManager:
         self.languages_file = CONFIG_DIR / 'downloaded_languages.json'
         self.downloaded_languages = self._load_downloaded_languages()
     
-    def _load_downloaded_languages(self) -> Dict[str, Any]:
+    def _load_downloaded_languages(self) -> dict[str, Any]:
         """
         Load downloaded languages from JSON file.
         
@@ -68,7 +71,7 @@ class LanguageManager:
                 with open(self.languages_file, 'r') as f:
                     return json.load(f)
             return {}
-        except Exception as e:
+        except (OSError, ValueError) as e:
             self.logger.error(f"Error loading downloaded languages: {e}")
             return {}
     
@@ -77,7 +80,7 @@ class LanguageManager:
         try:
             with open(self.languages_file, 'w') as f:
                 json.dump(self.downloaded_languages, f, indent=2)
-        except Exception as e:
+        except (OSError, ValueError, TypeError) as e:
             self.logger.error(f"Error saving downloaded languages: {e}")
     
     def add_language(self, lang_code: str, lang_path: str) -> None:
@@ -95,7 +98,7 @@ class LanguageManager:
         self._save_downloaded_languages()
         self.logger.info(f"Added language {lang_code} at {lang_path}")
     
-    def get_language_path(self, lang_code: str) -> Optional[str]:
+    def get_language_path(self, lang_code: str) -> str | None:
         """
         Get the path of a downloaded language file.
         
@@ -130,7 +133,7 @@ class LanguageManager:
         return self.get_language_path(lang_code) is not None
     
     def download_language(self, lang_code: str, tessdata_dir: Path, 
-                          progress_callback: Optional[callable] = None) -> bool:
+                          progress_callback: Callable[[str], None] | None = None) -> bool:
         """
         Download a language file from GitHub.
         
@@ -200,7 +203,7 @@ class LanguageManager:
                 if tmp_file.exists():
                     tmp_file.unlink()
                 return False
-            except Exception as e:
+            except (HTTPException, OSError, ValueError) as e:
                 self.logger.error(f"Error downloading {lang_code}: {e}")
                 if tmp_file.exists():
                     tmp_file.unlink()
@@ -232,8 +235,8 @@ class LanguageManager:
                     output_file.unlink()
                 return False
 
-        except Exception as e:
-            self.logger.error(f"Critical error downloading {lang_code}: {e}")
+        except Exception:
+            self.logger.exception("Failed to download language %s", lang_code)
             return False
     
     def get_missing_languages(self, required_codes: list[str], 

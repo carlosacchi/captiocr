@@ -12,7 +12,7 @@ __url__ = app_info.url
 # Lazy module exports: defer imports of modules that depend on runtime
 # packages (keyboard, pytesseract, PIL) so that importing the captiocr
 # package itself does not fail when optional deps are missing.
-__all__ = ['ScreenCapture', 'OCRProcessor', 'Settings']
+__all__ = ['OCRProcessor', 'ScreenCapture', 'Settings']
 
 
 def __getattr__(name):

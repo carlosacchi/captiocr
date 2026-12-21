@@ -50,7 +50,7 @@ cd CaptiOCR
 
 ### **2️⃣ Install Python Dependencies**
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### **3️⃣ Install Tesseract OCR**
@@ -74,6 +74,7 @@ The application will automatically detect standard installation paths.
 5. Choose **Stop** or press **Ctrl+Q**. Wait for ongoing work to finish.
    Enter a filename prefix or leave it blank to process. **Cancel** retains the RAW file only.
    Use **Open captures** to find both files. Ctrl+Q also starts selection when idle.
+   If the global shortcut is unavailable, Ctrl+Q works while CaptiOCR has focus.
 
 ### Timing and confidence
 

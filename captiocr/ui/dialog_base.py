@@ -1,9 +1,11 @@
 """
 Base class for standardized dialog windows.
 """
+from __future__ import annotations
+
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import ttk
-from typing import Optional, Callable
 
 
 class DialogBase:
@@ -20,7 +22,7 @@ class DialogBase:
             height: Dialog height in pixels
         """
         self.parent = parent
-        self.dialog: Optional[tk.Toplevel] = None
+        self.dialog: tk.Toplevel | None = None
         self.result = None
         self._title = title
         self._width = width
@@ -94,7 +96,7 @@ class DialogBase:
     
     def add_ok_cancel_buttons(self, button_frame: ttk.Frame, 
                              ok_text: str = "OK", 
-                             ok_callback: Optional[Callable] = None,
+                             ok_callback: Callable | None = None,
                              cancel_text: str = "Cancel",
                              ok_width: int = 10) -> tuple:
         """

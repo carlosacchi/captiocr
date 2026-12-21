@@ -4,7 +4,7 @@
 # keyboard
 # difflib
 
-pytesseract==0.3.10
+pytesseract==0.3.13
 Pillow>=10.3.0
 keyboard==0.13.5
-pyinstaller==6.12.0
+pyinstaller==6.12.0; python_version < "3.14"

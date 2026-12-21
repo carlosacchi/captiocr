@@ -1,24 +1,25 @@
 """
 Update checker — compares local version against the latest GitHub release.
 """
+from __future__ import annotations
+
 import json
 import urllib.request
-import urllib.error
-from typing import Optional, Tuple
+from http.client import HTTPException
 
-from ..utils.logger import get_logger
 from ..config.constants import GITHUB_RELEASES_API
+from ..utils.logger import get_logger
 
 logger = get_logger('CaptiOCR.UpdateChecker')
 
 
-def _parse_version(version_str: str) -> Tuple[int, ...]:
+def _parse_version(version_str: str) -> tuple[int, ...]:
     """Parse a version string like '0.16.1' or 'v0.16.1' into a comparable tuple."""
     cleaned = version_str.strip().lstrip('v')
     return tuple(int(part) for part in cleaned.split('.'))
 
 
-def check_for_update(current_version: str) -> Optional[Tuple[str, str]]:
+def check_for_update(current_version: str) -> tuple[str, str] | None:
     """
     Check if a newer version is available on GitHub.
 
@@ -55,9 +56,9 @@ def check_for_update(current_version: str) -> Optional[Tuple[str, str]]:
         logger.debug(f"Up to date (local: {current_version}, remote: {tag})")
         return None
 
-    except (urllib.error.URLError, urllib.error.HTTPError) as e:
+    except (OSError, HTTPException) as e:
         logger.debug(f"Could not check for updates (network): {e}")
         return None
-    except Exception as e:
+    except (ValueError, TypeError, AttributeError) as e:
         logger.debug(f"Could not check for updates: {e}")
         return None

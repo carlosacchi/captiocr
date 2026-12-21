@@ -1,12 +1,16 @@
 """
 Monitor management for multi-monitor support.
 """
+from __future__ import annotations
+
 import ctypes
 import ctypes.wintypes
-from dataclasses import dataclass
-from typing import List, Tuple, Optional
 import logging
 import sys
+import tkinter as tk
+from dataclasses import dataclass
+
+_WIN_API_ERRORS = (AttributeError, OSError, ctypes.ArgumentError, ValueError, OverflowError)
 
 
 @dataclass
@@ -27,12 +31,12 @@ class MonitorInfo:
     scale_factor: float
     
     @property
-    def bounds(self) -> Tuple[int, int, int, int]:
+    def bounds(self) -> tuple[int, int, int, int]:
         """Get monitor bounds as (x1, y1, x2, y2)."""
         return (self.x, self.y, self.x + self.width, self.y + self.height)
     
     @property
-    def center(self) -> Tuple[int, int]:
+    def center(self) -> tuple[int, int]:
         """Get monitor center point."""
         return (self.x + self.width // 2, self.y + self.height // 2)
 
@@ -49,7 +53,7 @@ class MonitorManager:
     def __init__(self):
         """Initialize monitor manager."""
         self.logger = logging.getLogger('CaptiOCR.MonitorManager')
-        self.monitors: List[MonitorInfo] = []
+        self.monitors: list[MonitorInfo] = []
         self._dpi_context = None
         # Log current DPI awareness status
         self._log_dpi_awareness_status()
@@ -61,41 +65,37 @@ class MonitorManager:
         if sys.platform != 'win32':
             self.logger.info("Non-Windows platform - DPI awareness not applicable")
             return
-        
+
+        # Try to get current DPI awareness context (Windows 10 1607+)
         try:
-            # Try to get current DPI awareness context (Windows 10 1607+)
+            context = ctypes.windll.user32.GetProcessDpiAwarenessContext()
+            awareness = ctypes.windll.user32.GetAwarenessFromDpiAwarenessContext(context)
+            awareness_names = {
+                0: "DPI_AWARENESS_INVALID",
+                1: "DPI_AWARENESS_UNAWARE",
+                2: "DPI_AWARENESS_SYSTEM_AWARE",
+                3: "DPI_AWARENESS_PER_MONITOR_AWARE"
+            }
+            awareness_name = awareness_names.get(awareness, f"Unknown ({awareness})")
+            self.logger.info(f"Current DPI awareness: {awareness_name}")
+        except _WIN_API_ERRORS as e:
+            self.logger.debug(f"Could not get DPI awareness context: {e}")
+
+            # Fallback: check older API
             try:
-                context = ctypes.windll.user32.GetProcessDpiAwarenessContext()
-                awareness = ctypes.windll.user32.GetAwarenessFromDpiAwarenessContext(context)
-                awareness_names = {
-                    0: "DPI_AWARENESS_INVALID",
-                    1: "DPI_AWARENESS_UNAWARE", 
-                    2: "DPI_AWARENESS_SYSTEM_AWARE",
-                    3: "DPI_AWARENESS_PER_MONITOR_AWARE"
-                }
-                awareness_name = awareness_names.get(awareness, f"Unknown ({awareness})")
-                self.logger.info(f"Current DPI awareness: {awareness_name}")
-            except Exception as e:
-                self.logger.debug(f"Could not get DPI awareness context: {e}")
-                
-                # Fallback: check older API
-                try:
-                    awareness = ctypes.c_int()
-                    result = ctypes.windll.shcore.GetProcessDpiAwareness(0, ctypes.byref(awareness))
-                    if result == 0:  # S_OK
-                        awareness_names = {
-                            0: "PROCESS_DPI_UNAWARE",
-                            1: "PROCESS_SYSTEM_DPI_AWARE", 
-                            2: "PROCESS_PER_MONITOR_DPI_AWARE"
-                        }
-                        awareness_name = awareness_names.get(awareness.value, f"Unknown ({awareness.value})")
-                        self.logger.info(f"Current DPI awareness: {awareness_name}")
-                except Exception as e2:
-                    self.logger.debug(f"Could not get DPI awareness (fallback): {e2}")
-                    
-        except Exception as e:
-            self.logger.debug(f"Error logging DPI awareness status: {e}")
-    
+                awareness = ctypes.c_int()
+                result = ctypes.windll.shcore.GetProcessDpiAwareness(0, ctypes.byref(awareness))
+                if result == 0:  # S_OK
+                    awareness_names = {
+                        0: "PROCESS_DPI_UNAWARE",
+                        1: "PROCESS_SYSTEM_DPI_AWARE",
+                        2: "PROCESS_PER_MONITOR_DPI_AWARE"
+                    }
+                    awareness_name = awareness_names.get(awareness.value, f"Unknown ({awareness.value})")
+                    self.logger.info(f"Current DPI awareness: {awareness_name}")
+            except _WIN_API_ERRORS as e2:
+                self.logger.debug(f"Could not get DPI awareness (fallback): {e2}")
+
     def refresh_monitors(self) -> bool:
         """
         Refresh monitor information. Called on START button and when needed.
@@ -171,7 +171,7 @@ class MonitorManager:
             
             return new_count > 0
             
-        except Exception as e:
+        except _WIN_API_ERRORS as e:
             self.logger.error(f"Error refreshing monitors: {e}")
             self._add_default_monitor()
             return len(self.monitors) > 0
@@ -217,7 +217,7 @@ class MonitorManager:
             
             self.monitors.append(monitor)
             
-        except Exception as e:
+        except _WIN_API_ERRORS as e:
             self.logger.error(f"Error processing monitor: {e}")
     
     def _get_monitor_dpi(self, hMonitor: int) -> int:
@@ -241,7 +241,7 @@ class MonitorManager:
                 return dpi_x.value
             else:
                 self.logger.warning(f"GetDpiForMonitor failed with HRESULT: 0x{result:08X}")
-        except Exception as e:
+        except _WIN_API_ERRORS as e:
             self.logger.warning(f"GetDpiForMonitor exception: {e}")
         
         # Method 2: GetScaleFactorForMonitor (Windows 8.1+)
@@ -255,7 +255,7 @@ class MonitorManager:
                 return dpi
             else:
                 self.logger.warning(f"GetScaleFactorForMonitor failed with HRESULT: 0x{result:08X}")
-        except Exception as e:
+        except _WIN_API_ERRORS as e:
             self.logger.warning(f"GetScaleFactorForMonitor exception: {e}")
         
         # Method 3: Get DPI from monitor device context
@@ -282,7 +282,7 @@ class MonitorManager:
                     if dpi > 0:
                         self.logger.info(f"Monitor DC DPI for {info.szDevice}: {dpi} DPI")
                         return dpi
-        except Exception as e:
+        except _WIN_API_ERRORS as e:
             self.logger.warning(f"Monitor DC DPI detection exception: {e}")
         
         # Method 4: System DPI fallback
@@ -292,7 +292,7 @@ class MonitorManager:
             ctypes.windll.user32.ReleaseDC(0, hdc)
             self.logger.warning(f"Using system DPI fallback: {dpi} DPI")
             return dpi
-        except Exception as e:
+        except _WIN_API_ERRORS as e:
             self.logger.error(f"System DPI fallback failed: {e}")
         
         # Final fallback
@@ -302,7 +302,6 @@ class MonitorManager:
     def _add_default_monitor(self) -> None:
         """Add a default monitor when enumeration fails."""
         try:
-            import tkinter as tk
             root = tk.Tk()
             root.withdraw()
             
@@ -325,10 +324,10 @@ class MonitorManager:
             root.destroy()
             self.monitors.append(monitor)
             
-        except Exception as e:
+        except (tk.TclError, RuntimeError) as e:
             self.logger.error(f"Error creating default monitor: {e}")
     
-    def get_monitor_from_point(self, x: int, y: int) -> Optional[MonitorInfo]:
+    def get_monitor_from_point(self, x: int, y: int) -> MonitorInfo | None:
         """
         Get the monitor containing a specific point.
         
@@ -355,7 +354,7 @@ class MonitorManager:
         self.logger.debug(f"Point ({x}, {y}) not found on any monitor, returning primary: {primary.name if primary else 'None'}")
         return primary
     
-    def get_primary_monitor(self) -> Optional[MonitorInfo]:
+    def get_primary_monitor(self) -> MonitorInfo | None:
         """Get the primary monitor."""
         for monitor in self.monitors:
             if monitor.primary:
@@ -363,7 +362,7 @@ class MonitorManager:
         
         return self.monitors[0] if self.monitors else None
     
-    def get_virtual_screen_bounds(self) -> Tuple[int, int, int, int]:
+    def get_virtual_screen_bounds(self) -> tuple[int, int, int, int]:
         """
         Get the bounds of the virtual screen (all monitors combined).
         
@@ -381,7 +380,7 @@ class MonitorManager:
         return (min_x, min_y, max_x - min_x, max_y - min_y)
     
     
-    def validate_capture_area(self, capture_area: Tuple[int, int, int, int]) -> bool:
+    def validate_capture_area(self, capture_area: tuple[int, int, int, int]) -> bool:
         """
         Require full coverage by the union of displays, including negative origins.
         Sweep vertical strips to handle gaps, overlaps and mirrored screens.
@@ -434,27 +433,21 @@ class MonitorManager:
     def get_system_dpi_scale(self) -> float:
         """Get the system DPI scale factor without changing process DPI awareness."""
         try:
-            # Method 1: Use GetScaleFactorForDevice
+            scale_factor = ctypes.windll.shcore.GetScaleFactorForDevice(0) / 100
+            if scale_factor > 0:
+                return scale_factor
+        except _WIN_API_ERRORS as exc:
+            self.logger.debug("Could not read the system scale factor: %s", exc)
+
+        try:
+            root = tk.Tk()
             try:
-                scale_factor = ctypes.windll.shcore.GetScaleFactorForDevice(0) / 100
-                if scale_factor > 0:
-                    return scale_factor
-            except Exception:
-                pass
-            
-            # Method 2: Use tkinter (often more reliable)
-            try:
-                import tkinter as tk
-                root = tk.Tk()
                 root.withdraw()
-                scale_factor = root.winfo_fpixels('1i') / 96.0
+                scale_factor = root.winfo_fpixels("1i") / 96.0
+            finally:
                 root.destroy()
-                if scale_factor > 0:
-                    return scale_factor
-            except Exception:
-                pass
-                
-            return 1.0
-        except Exception:
-            return 1.0
-    
+            if scale_factor > 0:
+                return scale_factor
+        except (tk.TclError, RuntimeError) as exc:
+            self.logger.debug("Could not read the Tk scale factor: %s", exc)
+        return 1.0

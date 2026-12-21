@@ -2,14 +2,14 @@
 Dialog windows for various settings and configurations.
 """
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import messagebox, ttk
 
-from .base_window import BaseWindow
-from .dialog_base import DialogBase
+from ..config.constants import TESSDATA_DIR
 from ..config.settings import Settings
 from ..models.capture_config import CaptureConfig
 from ..utils.language_manager import LanguageManager
-from ..config.constants import TESSDATA_DIR
+from .base_window import BaseWindow
+from .dialog_base import DialogBase
 
 
 class SettingsDialog(DialogBase):
@@ -114,10 +114,10 @@ class SettingsDialog(DialogBase):
                     f"Failed to load profile '{profile['name']}'.\n"
                     f"The profile file may be corrupted or missing."
                 )
-        except Exception as e:
+        except (OSError, ValueError, KeyError, tk.TclError) as e:
             messagebox.showerror(
                 "Load Error", 
-                f"Error loading profile '{profile['name']}':\n{str(e)}"
+                f"Error loading profile '{profile['name']}':\n{e!s}"
             )
 
 
@@ -183,8 +183,8 @@ class LanguageDownloadDialog(BaseWindow):
             try:
                 if self._window_exists():
                     self.window.after(0, callback)
-            except Exception:
-                pass
+            except (tk.TclError, RuntimeError) as exc:
+                self.logger.debug("Download window is unavailable: %s", exc)
 
         def progress_callback(message: str):
             _safe_after(lambda: self.status_label.config(text=message))
@@ -203,7 +203,7 @@ class LanguageDownloadDialog(BaseWindow):
                 _safe_after(lambda: self._on_download_complete(success, lang_code))
 
             except Exception as e:
-                # Schedule error handling on main thread
+                self.logger.exception("Language download worker failed")
                 err_msg = str(e)
                 _safe_after(lambda: self._on_download_error(err_msg, lang_code))
 
@@ -235,8 +235,8 @@ class LanguageDownloadDialog(BaseWindow):
             if self.window and self._window_exists():
                 self.window.grab_release()
                 self.window.destroy()
-        except Exception:
-            pass
+        except (tk.TclError, RuntimeError) as exc:
+            self.logger.debug("Cannot close download window: %s", exc)
     
 
 class IntervalConfigDialog(DialogBase):
@@ -343,7 +343,7 @@ class IntervalConfigDialog(DialogBase):
             
         except ValueError as e:
             messagebox.showerror("Invalid Values", f"Please enter valid numbers: {e}")
-        except Exception as e:
+        except (tk.TclError, OverflowError) as e:
             messagebox.showerror("Error", f"Failed to save settings: {e}")
 
 
@@ -451,9 +451,9 @@ class PostProcessConfigDialog(DialogBase):
         """Reset all values to defaults."""
         from ..config.constants import (
             POST_PROCESS_EMIT_SCORE_THRESHOLD,
-            POST_PROCESS_FREQ_WINDOW_SIZE,
             POST_PROCESS_FRAME_CONSENSUS_WINDOW,
-            POST_PROCESS_MIN_SENTENCE_WORDS
+            POST_PROCESS_FREQ_WINDOW_SIZE,
+            POST_PROCESS_MIN_SENTENCE_WORDS,
         )
         self.emit_score_var.set(int(POST_PROCESS_EMIT_SCORE_THRESHOLD * 10))
         self.freq_window_var.set(POST_PROCESS_FREQ_WINDOW_SIZE)
@@ -525,5 +525,5 @@ class PostProcessConfigDialog(DialogBase):
 
         except ValueError as e:
             messagebox.showerror("Invalid Values", f"Please enter valid numbers: {e}")
-        except Exception as e:
+        except (tk.TclError, OverflowError) as e:
             messagebox.showerror("Error", f"Failed to save settings: {e}")

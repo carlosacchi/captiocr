@@ -2,17 +2,18 @@
 Centralized application information loader.
 All app metadata is loaded from external configuration files.
 """
-import os
 import json
+import logging
+import os
 from pathlib import Path
-from typing import Dict, Any
+from typing import Any
 
 
 class AppInfo:
     """Singleton class to manage application information."""
     
     _instance = None
-    _info: Dict[str, Any] = {}
+    _info: dict[str, Any]
     
     def __new__(cls):
         if cls._instance is None:
@@ -52,15 +53,15 @@ class AppInfo:
             with open(path, 'r', encoding='utf-8') as f:
                 self._info = json.load(f)
             # Successfully loaded app info from JSON
-        except Exception:
-            # Failed to load JSON config, using defaults
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).warning("Cannot read application metadata: %s", exc)
             self._set_defaults()
     
     def _load_from_txt(self, path: Path):
         """Load info from version.txt format."""
         try:
             with open(path, 'r', encoding='utf-8') as f:
-                lines = [line.strip() for line in f.readlines() if line.strip()]
+                lines = [line.strip() for line in f if line.strip()]
             
             # Initialize with defaults
             self._info = {
@@ -89,8 +90,8 @@ class AppInfo:
 
 
             # Successfully loaded app info from TXT
-        except Exception:
-            # Failed to load TXT config, using defaults
+        except (OSError, UnicodeError) as exc:
+            logging.getLogger(__name__).warning("Cannot read version metadata: %s", exc)
             self._set_defaults()
     
     def _set_defaults(self):

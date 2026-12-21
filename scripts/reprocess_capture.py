@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from captiocr.core.transcript import reprocess  # noqa: E402
+from captiocr.core.transcript import reprocess
 
 
 def main():

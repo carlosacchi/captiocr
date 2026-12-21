@@ -1,11 +1,17 @@
 """
 Selection window for choosing capture area.
 """
-import tkinter as tk
-from typing import Optional, Callable, Tuple
+from __future__ import annotations
 
+import tkinter as tk
+from collections.abc import Callable
+
+from ..config.constants import (
+    MIN_CAPTURE_AREA_SIZE,
+    SELECTION_WINDOW_ALPHA,
+    SELECTION_WINDOW_COLOR,
+)
 from .base_window import BaseWindow
-from ..config.constants import SELECTION_WINDOW_ALPHA, SELECTION_WINDOW_COLOR, MIN_CAPTURE_AREA_SIZE
 
 
 class SelectionWindow(BaseWindow):
@@ -20,14 +26,14 @@ class SelectionWindow(BaseWindow):
         self.settings = settings
         
         # Selection state
-        self.start_x: Optional[int] = None
-        self.start_y: Optional[int] = None
-        self.rect_id: Optional[int] = None
-        self.selection_area: Optional[Tuple[int, int, int, int]] = None
+        self.start_x: int | None = None
+        self.start_y: int | None = None
+        self.rect_id: int | None = None
+        self.selection_area: tuple[int, int, int, int] | None = None
         
         # Callbacks
-        self.on_selection_complete: Optional[Callable[[Tuple[int, int, int, int]], None]] = None
-        self.on_selection_cancelled: Optional[Callable[[], None]] = None
+        self.on_selection_complete: Callable[[tuple[int, int, int, int], float], None] | None = None
+        self.on_selection_cancelled: Callable[[], None] | None = None
         
         # Get virtual desktop dimensions
         if self.monitor_manager:
@@ -97,7 +103,7 @@ class SelectionWindow(BaseWindow):
         # Protocol handler for window close (may not work with overrideredirect)
         try:
             self.window.protocol("WM_DELETE_WINDOW", self._on_cancel)
-        except Exception as e:
+        except (tk.TclError, RuntimeError) as e:
             self.logger.debug(f"Could not set WM_DELETE_WINDOW protocol: {e}")
         
         # Force focus on window (like original)
@@ -310,7 +316,7 @@ Press Enter to confirm selection."""
         # Hide window so it doesn't appear in capture
         try:
             self.window.grab_release()
-        except Exception as e:
+        except (tk.TclError, RuntimeError) as e:
             self.logger.debug(f"Could not release grab (may not have been set): {e}")
         self.window.withdraw()
 

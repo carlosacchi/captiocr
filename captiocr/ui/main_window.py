@@ -1,35 +1,50 @@
 """
 Main application window.
 """
-import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog, filedialog
+from __future__ import annotations
+
 import re
 import threading
 import time
-from queue import Empty, SimpleQueue
+import tkinter as tk
 import webbrowser
 from datetime import datetime
-from typing import Optional
-import keyboard
-from .selection_window import SelectionWindow
-from .capture_window import CaptureWindow
-from .dialogs import (SettingsDialog, LanguageDownloadDialog, IntervalConfigDialog,
-                      PostProcessConfigDialog)
-from ..core.ocr import OCRProcessor
-from ..core.capture import ScreenCapture
-from ..core.transcript import reprocess
-from ..core.text_processor import TextProcessor
-from ..config.settings import Settings
+from queue import Empty, SimpleQueue
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from captiocr.config.app_info import app_info
+
 from ..config.constants import (
-    APP_NAME, APP_VERSION, MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT,
+    APP_NAME,
+    APP_VERSION,
+    GITHUB_RELEASES_URL,
+    MAIN_WINDOW_HEIGHT,
+    MAIN_WINDOW_WIDTH,
     SUPPORTED_LANGUAGES,
-    GITHUB_RELEASES_URL
 )
+from ..config.settings import Settings
+from ..core.capture import ScreenCapture
+from ..core.ocr import OCRProcessor
+from ..core.text_processor import TextProcessor
+from ..core.transcript import reprocess
 from ..utils.file_manager import FileManager
 from ..utils.language_manager import LanguageManager
 from ..utils.logger import get_logger
 from ..utils.monitor_manager import MonitorManager
-from captiocr.config.app_info import app_info
+from .capture_window import CaptureWindow
+from .dialogs import (
+    IntervalConfigDialog,
+    LanguageDownloadDialog,
+    PostProcessConfigDialog,
+    SettingsDialog,
+)
+from .selection_window import SelectionWindow
+
+try:
+    import keyboard
+except ImportError:
+    keyboard = None
+
 
 class MainWindow:
     """Main application window."""
@@ -42,9 +57,9 @@ class MainWindow:
         self.root = tk.Tk()
         self.root.title(app_info.app_name)
 
-        # Initialize components
-        self._init_components()
+        # The capture callback needs the UI queue before components are created.
         self._init_variables()
+        self._init_components()
         self._init_ui()
         self._load_settings()
         
@@ -56,14 +71,16 @@ class MainWindow:
         
         self.logger.info("Main window initialized")
 
-        try:
-            # Global hotkey: works even when the Tk app is not focused.
-            # keyboard callbacks run on a background thread, so marshal to the
-            # Tk main thread via root.after to avoid race conditions.
-            keyboard.add_hotkey('ctrl+q', lambda: self.root.after(0, self._on_ctrl_q_toggle))
-            self.logger.info("Registered global Ctrl+Q via keyboard.add_hotkey")
-        except Exception as e:
-            self.logger.error(f"Could not register global hotkey: {e}")
+        self._hotkey = None
+        if keyboard is not None:
+            try:
+                # The global shortcut runs on a worker thread.
+                self._hotkey = keyboard.add_hotkey("ctrl+q", lambda: self.root.after(0, self._on_ctrl_q_toggle))
+            except Exception:
+                self.logger.exception("Could not register global Ctrl+Q")
+        if self._hotkey is None:
+            self.logger.warning("Ctrl+Q is available only while CaptiOCR has focus")
+            self.root.bind_all("<Control-q>", self._on_ctrl_q_toggle)
 
         # Schedule Tesseract check on startup (before update check)
         self.root.after(500, self._check_tesseract_on_startup)
@@ -280,8 +297,8 @@ class MainWindow:
         self._paused = False
         self._shutting_down = False
         self._updates = SimpleQueue()
-        self.capture_area: Optional[tuple] = None
-        self._last_scale_factor: Optional[float] = None
+        self.capture_area: tuple | None = None
+        self._last_scale_factor: float | None = None
     
     def _init_components(self) -> None:
         """Initialize application components."""
@@ -315,8 +332,8 @@ class MainWindow:
         self.screen_capture.monitor_manager = self.monitor_manager
         
         # Windows
-        self.selection_window: Optional[SelectionWindow] = None
-        self.capture_window: Optional[CaptureWindow] = None
+        self.selection_window: SelectionWindow | None = None
+        self.capture_window: CaptureWindow | None = None
     
     
     def _init_ui(self) -> None:
@@ -492,7 +509,7 @@ class MainWindow:
             if icon16_path.exists():
                 self.root.iconbitmap(default=str(icon16_path))
                 
-        except Exception as e:
+        except (OSError, tk.TclError) as e:
             self.logger.warning(f"Could not set window icon: {e}")
     
     def _load_settings(self) -> None:
@@ -742,7 +759,7 @@ class MainWindow:
             
             self.status_var.set("Transcript saved" if processed_file else "No captions found")
 
-        except Exception as e:
+        except (OSError, ValueError, tk.TclError) as e:
             self.logger.error("Processing failed (%s)", type(e).__name__)
             self.status_var.set("Capture saved (processing failed)")
     
@@ -781,7 +798,7 @@ class MainWindow:
         mode = "Document Mode" if self.use_document_mode.get() else "Caption Mode"
         self.logger.info(f"OCR mode changed to: {mode}")
     
-    def _get_language_code(self) -> Optional[str]:
+    def _get_language_code(self) -> str | None:
         """Get the selected language code."""
         selected = self.selected_lang.get()
         
@@ -903,18 +920,18 @@ class MainWindow:
         try:
             self.file_manager.open_directory(self.file_manager.CAPTURES_DIR)
             self.status_var.set("Opened captures folder")
-        except Exception as e:
+        except (OSError, tk.TclError) as e:
             self.logger.error(f"Error opening captures folder: {e}")
-            messagebox.showerror("Error", f"Failed to open captures folder: {str(e)}")
+            messagebox.showerror("Error", f"Failed to open captures folder: {e!s}")
     
     def _open_log_folder(self) -> None:
         """Open logs folder."""
         try:
             self.file_manager.open_directory(self.file_manager.LOGS_DIR)
             self.status_var.set("Opened logs folder")
-        except Exception as e:
+        except (OSError, tk.TclError) as e:
             self.logger.error(f"Error opening logs folder: {e}")
-            messagebox.showerror("Error", f"Failed to open logs folder: {str(e)}")
+            messagebox.showerror("Error", f"Failed to open logs folder: {e!s}")
     
     def _show_about(self):
         """Show About dialog with information from version.txt."""
@@ -939,11 +956,10 @@ capture. See Help → Privacy & Security for details.
         disclosure = (
             "Privacy & Security disclosure\n\n"
             "Global hotkey:\n"
-            "  CaptiOCR registers a system-wide Ctrl+Q hotkey via the\n"
-            "  'keyboard' Python module so capture can be stopped even\n"
-            "  when the CaptiOCR window is not focused. The application\n"
-            "  does NOT log, store, or transmit any keystrokes; only the\n"
-            "  Ctrl+Q event is observed.\n\n"
+            "  CaptiOCR uses the optional 'keyboard' module for global\n"
+            "  Ctrl+Q. If unavailable, Ctrl+Q works only when CaptiOCR\n"
+            "  has focus. CaptiOCR does not log, store, or transmit\n"
+            "  keystrokes.\n\n"
             "Screen capture:\n"
             "  Only the rectangular region you select is captured. OCR\n"
             "  runs locally via Tesseract \u2014 no images or text are sent\n"
@@ -1076,12 +1092,11 @@ capture. See Help → Privacy & Security for details.
                 self._stop_capture()
                 return
 
-            # Clean up global hotkeys
-            try:
-                keyboard.unhook_all()
-                self.logger.info("Global hotkeys cleaned up")
-            except Exception as e:
-                self.logger.warning(f"Error cleaning up hotkeys: {e}")
+            if self._hotkey is not None:
+                try:
+                    keyboard.remove_hotkey(self._hotkey)
+                except Exception:
+                    self.logger.warning("Error removing Ctrl+Q", exc_info=True)
 
             # Save current settings as last configuration
             self.settings.save_last_config()
@@ -1095,8 +1110,8 @@ capture. See Help → Privacy & Security for details.
             # Destroy main window
             self.root.destroy()
 
-        except Exception as e:
-            self.logger.error(f"Error during shutdown: {e}")
+        except Exception:
+            self.logger.exception("Error during shutdown")
             self.root.destroy()
     
     def run(self) -> None:
