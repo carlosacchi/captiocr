@@ -9,7 +9,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..config.constants import CONFIG_DIR
+from ..config.constants import (
+    CAPTURE_TRANSPARENCY_LEVELS,
+    CONFIG_DIR,
+    DEFAULT_CAPTURE_TRANSPARENCY,
+)
 from ..models.capture_config import CaptureConfig
 
 
@@ -24,6 +28,7 @@ class Settings:
         # Default settings
         self.language = "English"
         self.debug_enabled = False
+        self.capture_transparency = DEFAULT_CAPTURE_TRANSPARENCY
         self.text_similarity_threshold = 0.85  # Recall-first default
         self.use_caption_mode = True  # Caption Mode is default
         self.custom_tessdata_path = ""
@@ -311,6 +316,7 @@ class Settings:
         return {
             'language': self.language,
             'debug_enabled': self.debug_enabled,
+            'capture_transparency': self.capture_transparency,
             'text_similarity_threshold': self.text_similarity_threshold,
             'use_caption_mode': self.use_caption_mode,
             'custom_tessdata_path': self.custom_tessdata_path,
@@ -329,6 +335,12 @@ class Settings:
         capture = CaptureConfig()
         capture.from_dict(settings_dict)
         capture.on_interval_change = self.capture_config.on_interval_change
+
+        transparency = settings_dict.get("capture_transparency", DEFAULT_CAPTURE_TRANSPARENCY)
+        if isinstance(transparency, bool) or transparency not in CAPTURE_TRANSPARENCY_LEVELS:
+            self.logger.warning("Invalid capture transparency. Using the default.")
+            transparency = DEFAULT_CAPTURE_TRANSPARENCY
+        self.capture_transparency = int(transparency)
 
         # Load basic settings
         self.language = settings_dict.get('language', self.language)

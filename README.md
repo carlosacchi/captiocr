@@ -76,6 +76,14 @@ The application will automatically detect standard installation paths.
    Use **Open captures** to find both files. Ctrl+Q also starts selection when idle.
    If the global shortcut is unavailable, Ctrl+Q works while CaptiOCR has focus.
 
+### Capture transparency
+
+Choose **Settings → Capture transparency** before or during a capture. The toolbar and outline
+start at 90% transparency. Select 75%, 50%, or 25% for more contrast, or 0% for opaque controls.
+The change takes effect immediately, including while paused, and is saved with your settings.
+Redraw keeps the selected level. The caption area stays clear and the selection screen is unchanged.
+The controls can still appear in a shared screen or recording.
+
 ### Timing and confidence
 
 **Settings → Configure Capture Interval** controls the minimum, maximum and number of unchanged

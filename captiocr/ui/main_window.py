@@ -17,6 +17,8 @@ from captiocr.config.app_info import app_info
 from ..config.constants import (
     APP_NAME,
     APP_VERSION,
+    CAPTURE_TRANSPARENCY_LEVELS,
+    DEFAULT_CAPTURE_TRANSPARENCY,
     GITHUB_RELEASES_URL,
     MAIN_WINDOW_HEIGHT,
     MAIN_WINDOW_WIDTH,
@@ -288,6 +290,7 @@ class MainWindow:
         self.status_var = tk.StringVar(value="Ready")
         self.interval_status_var = tk.StringVar(value="Interval: --")
         self.debug_enabled = tk.BooleanVar(value=False)
+        self.transparency_var = tk.IntVar(value=DEFAULT_CAPTURE_TRANSPARENCY)
         self.use_caption_mode = tk.BooleanVar(value=True)  # Internal: True = Caption Mode
         self.use_document_mode = tk.BooleanVar(value=False)  # UI: False = Caption Mode default
         
@@ -371,6 +374,17 @@ class MainWindow:
             command=self._toggle_debug
         )
         settings_menu.add_separator()
+        transparency_menu = tk.Menu(settings_menu, tearoff=0)
+        settings_menu.add_cascade(label="Capture transparency", menu=transparency_menu)
+        for level in CAPTURE_TRANSPARENCY_LEVELS:
+            label = f"{level}%"
+            if level == 0:
+                label += " (opaque)"
+            elif level == DEFAULT_CAPTURE_TRANSPARENCY:
+                label += " (default)"
+            transparency_menu.add_radiobutton(
+                label=label, variable=self.transparency_var, value=level, command=self._change_transparency
+            )
         settings_menu.add_command(
             label="Configure Capture Interval...",
             command=self._configure_interval
@@ -515,21 +529,21 @@ class MainWindow:
     def _load_settings(self) -> None:
         """Load application settings."""
         if self.settings.load_last_config():
-            self.capture_config = self.settings.capture_config
-            self.screen_capture.capture_config = self.capture_config
-            # Apply loaded settings
-            self.selected_lang.set(self.settings.language)
-            self.debug_enabled.set(self.settings.debug_enabled)
-            self.use_caption_mode.set(self.settings.use_caption_mode)
-            self.use_document_mode.set(not self.settings.use_caption_mode)
-            self.text_processor.similarity_threshold = self.settings.text_similarity_threshold
+            self._apply_settings()
 
-            # Apply debug mode
-            self.settings.apply_debug_mode()
+    def _apply_settings(self) -> None:
+        """Sync the controls and capture worker after loading any profile."""
+        self.capture_config = self.settings.capture_config
+        self.screen_capture.capture_config = self.capture_config
+        self.selected_lang.set(self.settings.language)
+        self.debug_enabled.set(self.settings.debug_enabled)
+        self.transparency_var.set(self.settings.capture_transparency)
+        self.use_caption_mode.set(self.settings.use_caption_mode)
+        self.use_document_mode.set(not self.settings.use_caption_mode)
+        self.text_processor.similarity_threshold = self.settings.text_similarity_threshold
+        self.settings.apply_debug_mode()
+        self._show_interval_range()
 
-            # Update interval display with loaded values
-            self._show_interval_range()
-    
     def _toggle_capture(self):
         if self._stopping or self._shutting_down or (not self.is_capturing and self.root.grab_current()):
             return
@@ -622,7 +636,9 @@ class MainWindow:
     def _begin_capture(self):
         try:
             lang_code = self._get_language_code() or "eng"
-            self.capture_window = CaptureWindow(self.root, self.capture_area, self.monitor_manager)
+            self.capture_window = CaptureWindow(
+                self.root, self.capture_area, self.monitor_manager, transparency=self.settings.capture_transparency
+            )
             self.capture_window.on_stop = self._stop_capture
             self.capture_window.on_redraw = self._redraw
             self.capture_window.on_pause = self._toggle_pause
@@ -856,6 +872,14 @@ class MainWindow:
         self.settings.debug_enabled = self.debug_enabled.get()
         self.settings.apply_debug_mode()
     
+    def _change_transparency(self) -> None:
+        percent = self.transparency_var.get()
+        self.settings.capture_transparency = percent
+        if self.capture_window is not None:
+            self.capture_window.set_transparency(percent)
+        if not self.settings.save_last_config():
+            messagebox.showwarning("Settings", "Capture transparency applies only to this session.")
+
     def _configure_interval(self) -> None:
         """Open interval configuration dialog."""
         dialog = IntervalConfigDialog(self.root, self.capture_config)
@@ -900,21 +924,8 @@ class MainWindow:
         """Open settings loading dialog."""
         dialog = SettingsDialog(self.root, self.settings)
         if dialog.show():
-            # Apply loaded settings
-            self.selected_lang.set(self.settings.language)
-            self.debug_enabled.set(self.settings.debug_enabled)
-            self.use_caption_mode.set(self.settings.use_caption_mode)
-            self.use_document_mode.set(not self.settings.use_caption_mode)
-            self.text_processor.similarity_threshold = self.settings.text_similarity_threshold
-            self.settings.apply_debug_mode()
+            self._apply_settings()
 
-            # Update capture configuration and sync intervals
-            self.capture_config = self.settings.capture_config
-            self.screen_capture.capture_config = self.capture_config
-            
-            # Update interval status display immediately
-            self._show_interval_range()
-    
     def _open_captures_folder(self) -> None:
         """Open captures folder."""
         try:

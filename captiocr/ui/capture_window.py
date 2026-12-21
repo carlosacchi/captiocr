@@ -1,14 +1,16 @@
 """Windows capture outline with a separate, independently sized toolbar."""
 import tkinter as tk
 
+from ..config.constants import DEFAULT_CAPTURE_TRANSPARENCY
 from .base_window import BaseWindow
 
 
 class CaptureWindow(BaseWindow):
-    def __init__(self, parent, capture_area, monitor_manager):
+    def __init__(self, parent, capture_area, monitor_manager, transparency=DEFAULT_CAPTURE_TRANSPARENCY):
         super().__init__(parent, "Capture Area")
         self.capture_area = capture_area
         self.monitors = monitor_manager
+        self.transparency = transparency
         self.on_position_changed = None
         self.on_redraw = None
         self.on_pause = None
@@ -29,6 +31,7 @@ class CaptureWindow(BaseWindow):
             # The transparent center does not tint the captions.
             self.window.configure(bg="#00ff01", highlightthickness=2, highlightbackground="#3478da")
             self.window.attributes("-transparentcolor", "#00ff01")
+            self.set_transparency(self.transparency)
             self._button("STOP", self.on_stop, "#ba303d")
             self._button("Redraw", self.on_redraw, "#315175")
             self.pause_button = self._button("Pause", self.on_pause, "#315175")
@@ -42,6 +45,13 @@ class CaptureWindow(BaseWindow):
         self.window.deiconify()
         self._place(self.capture_area)
         self._refresh_topmost()
+
+    def set_transparency(self, percent: int) -> None:
+        """Fade the outline and controls together without tinting the OCR area."""
+        self.transparency = percent
+        alpha = (100 - percent) / 100
+        for window in (self.window, self.toolbar):
+            window.attributes("-alpha", alpha)
 
     def _button(self, label, action, color):
         button = tk.Button(self.toolbar, text=label, command=action, bg=color, fg="white",
