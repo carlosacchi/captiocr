@@ -12,6 +12,8 @@ from datetime import datetime
 from queue import Empty, SimpleQueue
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from PIL import Image, ImageTk
+
 from captiocr.config.app_info import app_info
 
 from ..config.constants import (
@@ -62,6 +64,7 @@ class MainWindow:
         # The capture callback needs the UI queue before components are created.
         self._init_variables()
         self._init_components()
+        self._set_window_icon()
         self._init_ui()
         self._load_settings()
         
@@ -509,23 +512,24 @@ class MainWindow:
         y = (self.root.winfo_screenheight() - height) // 2
         self.root.minsize(width, height)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
-        self._set_window_icon()
 
     def _set_window_icon(self) -> None:
-        """Set window icon."""
-        try:
-            icon_path = self.file_manager.get_resource_path("icon.ico")
-            if icon_path.exists():
-                self.root.iconbitmap(str(icon_path))
-                
-            # Also try to set the smaller icon for title bar
-            icon16_path = self.file_manager.get_resource_path("icon16.ico")
-            if icon16_path.exists():
-                self.root.iconbitmap(default=str(icon16_path))
-                
-        except (OSError, tk.TclError) as e:
-            self.logger.warning(f"Could not set window icon: {e}")
-    
+        """Give Tk both the large application icon and the small Windows title-bar icon."""
+        icons = []
+        for filename in ("icon.ico", "icon16.ico"):
+            path = self.file_manager.get_resource_path(filename)
+            try:
+                with Image.open(path) as image:
+                    icons.append(ImageTk.PhotoImage(image.convert("RGBA"), master=self.root))
+            except (OSError, ValueError, tk.TclError) as exc:
+                self.logger.warning("Cannot load %s: %s", filename, exc)
+
+        if icons:
+            try:
+                self.root.iconphoto(True, *icons)
+            except tk.TclError as exc:
+                self.logger.warning("Cannot set the window icon: %s", exc)
+
     def _load_settings(self) -> None:
         """Load application settings."""
         if self.settings.load_last_config():

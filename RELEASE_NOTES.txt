@@ -1,8 +1,6 @@
-Windows capture transparency
+Windows title bar icon
 
-- The floating timer, Pause, Redraw, STOP and the outline now start at 90% transparency.
-- Choose Settings > Capture transparency to adjust the controls at any time, including while paused. Select 0% for fully opaque controls.
-- Your choice is saved for the next session and in named profiles. Existing profiles start at 90% transparency.
-- Changing transparency keeps the same capture area and RAW file. The controls can still appear in screen sharing or recordings.
+- Restored the CaptiOCR logo next to the window title when running the portable EXE, the installed app or the Python source.
+- Packaged the original small and large logo artwork as Windows icon resources. The portable EXE now finds its own icons without an external resources folder.
 
-This update is for Windows. The separate macOS release is unchanged.
+This Windows update leaves capture, OCR and saved settings unchanged.

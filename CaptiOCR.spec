@@ -9,7 +9,8 @@ a = Analysis(
     datas=[
         ('captiocr', 'captiocr'),
         ('version.txt', '.'),
-        ('dist/resources', 'resources'),
+        ('icon.ico', 'resources'),
+        ('icon16.ico', 'resources'),
     ],
     hiddenimports=[
         'captiocr',

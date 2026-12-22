@@ -7,9 +7,11 @@ import logging
 import os
 import platform
 import subprocess
+import sys
 from pathlib import Path
 
 from ..config.constants import (
+    APP_PATH,
     CAPTURE_FILE_PREFIX,
     CAPTURES_DIR,
     CONFIG_DIR,
@@ -41,7 +43,6 @@ class FileManager:
             CAPTURES_DIR,
             CONFIG_DIR,
             LOGS_DIR,
-            RESOURCES_DIR,
             TESSDATA_DIR
         ]
         
@@ -141,17 +142,14 @@ class FileManager:
     
     @staticmethod
     def get_resource_path(filename: str) -> Path:
-        """
-        Get path to a resource file.
-        
-        Args:
-            filename: Resource filename
-            
-        Returns:
-            Full path to resource
-        """
-        return RESOURCES_DIR / filename
-    
+        """Prefer bundled assets, then support source checkouts and installed resources."""
+        bundle = getattr(sys, "_MEIPASS", None)
+        if bundle:
+            candidate = Path(bundle) / "resources" / filename
+        else:
+            candidate = APP_PATH / filename
+        return candidate if candidate.is_file() else RESOURCES_DIR / filename
+
     @staticmethod
     def clean_old_logs(keep_recent: int = 10) -> None:
         """
