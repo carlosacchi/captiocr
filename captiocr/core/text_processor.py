@@ -16,6 +16,7 @@ from ..config.constants import (
     POST_PROCESS_MIN_SENTENCE_WORDS,
     TEXT_SIMILARITY_THRESHOLD,
 )
+from .caption_layout import CaptionLayout
 
 
 class TextProcessor:
@@ -41,6 +42,7 @@ class TextProcessor:
         r"Click and drag to select capture area\.\s+Press ESC(?: or right-click)? to cancel\."
         r"\s+Press Enter(?: or double-click)? to confirm selection\.", re.IGNORECASE
     )
+    _SPEAKER = re.compile(r"(?<!\S)\[[^\[\]\n]+ [^\[\]\n]+\](?= |$)")
     _LABEL = re.compile(
         r"(?<!\S)([A-ZÀ-Þ][\w'’-]*(?: [A-ZÀ-Þ][\w'’-]*){0,3})\s+@(?=\s|$)"
         r"|(?<!\S)([A-ZÀ-Þ][\w'’-]*, [A-ZÀ-Þ][\w'’-]* \([^()\n]{1,30}\))(?=\s|$)"
@@ -133,8 +135,9 @@ class TextProcessor:
             if word.endswith((".", "!", "?", ";", ":")):
                 boundaries.add(index + 1)
         frame = " ".join(words)
-        for label in cls._LABEL.finditer(frame):
-            boundaries.add(len(frame[:label.start()].split()))
+        for pattern in (cls._LABEL, cls._SPEAKER):
+            for label in pattern.finditer(frame):
+                boundaries.add(len(frame[:label.start()].split()))
         for tag, i, end, j, stop in matcher.get_opcodes():
             if tag == "equal":
                 continue
@@ -185,12 +188,34 @@ class TextProcessor:
         h, m, s = map(int, stamp.strip("[]").split(":"))
         return h * 3600 + m * 60 + s
 
+    @classmethod
+    def _extension(cls, old_line, previous, current, minimum):
+        """Locate a live, unfinished sentence repeated at the start of a longer reading."""
+        old = old_line.split()
+        if not old or old[-1].endswith((".", "!", "?", ":", ";")):
+            return None
+        # Both readings must show the same open text. Never trim a changed word,
+        # a speaker, a numerical sign or a qualifying prefix from the earlier line.
+        start = len(old)
+        while start and not old[start - 1].endswith((".", "!", "?", ":", ";")):
+            start -= 1
+        tail = old[start:]
+        if len(tail) < max(5, minimum) or len(tail) >= len(current):
+            return None
+        key = [cls._key(w) for w in tail]
+        if key != [cls._key(w) for w in previous[-len(tail):]]:
+            return None
+        if key != [cls._key(w) for w in current[:len(tail)]]:
+            return None
+        return " ".join(old[:start] + current)
+
     def filter_duplicate_blocks_aggressive(
         self, text_blocks: list[tuple[str, str]],
         emit_score_threshold: float = POST_PROCESS_EMIT_SCORE_THRESHOLD,
         freq_window_size: int = POST_PROCESS_FREQ_WINDOW_SIZE,
         frame_window: int = POST_PROCESS_FRAME_CONSENSUS_WINDOW,
         min_sentence_words: int = POST_PROCESS_MIN_SENTENCE_WORDS,
+        caption_mode: bool = True,
         **legacy,
     ) -> list[tuple[str, str]]:
         """Join rolling captions and preserve incompatible readings at their timestamps.
@@ -201,10 +226,14 @@ class TextProcessor:
         stats = dict.fromkeys((
             "speaker_names_repaired", "dropped_ui_artifact", "dropped_ocr_artifact",
             "dropped_empty_novel", "dropped_low_score", "merges_performed",
-            "possible_drops_detected", "revisions", "short_segments",
+            "possible_drops_detected", "revisions", "short_segments", "progressive_extensions",
         ), 0)
         stats["total_frames"] = len(text_blocks)
+        layout = CaptionLayout(text_blocks) if caption_mode else None
+        stats["speaker_labels"] = len(layout.speakers) if layout else 0
+        stats["suspect_edges"] = 0
         result = []
+        tail_index = None
         previous = []
         last_time = None
         recent = deque(maxlen=frame_window)
@@ -215,6 +244,7 @@ class TextProcessor:
             if not text:
                 # A session boundary after a pause, blank interval or area change.
                 previous = []
+                tail_index = None
                 last_time = None
                 recent.clear()
                 window.clear()
@@ -227,7 +257,10 @@ class TextProcessor:
             if last_time is not None and (now - last_time) % 86400 > 30:
                 stats["possible_drops_detected"] += 1
                 previous = []
+                tail_index = None
             last_time = now
+            if layout:
+                text = layout.annotate(text, stats)
             words = text.split()
             tokens = set(words)
             recent.append(tokens)
@@ -251,12 +284,12 @@ class TextProcessor:
 
             spans, continues, revisions = self._align(previous, words, min_sentence_words)
             # Restore punctuation added to a completed caption before the next sentence begins.
-            if (previous and result and len(words) >= len(previous)
-                    and previous[:-1] == words[:len(previous) - 1] and result[-1][1].endswith(previous[-1])):
+            if (tail_index is not None and previous and len(words) >= len(previous)
+                    and previous[:-1] == words[:len(previous) - 1]):
                 completed = words[len(previous) - 1]
-                if completed == previous[-1] + ".":
-                    start, prefix = result[-1]
-                    result[-1] = (start, prefix + ".")
+                start, prefix = result[tail_index]
+                if completed == previous[-1] + "." and prefix.split()[-1] == previous[-1]:
+                    result[tail_index] = (start, prefix + ".")
             stats["revisions"] += revisions
             if not spans:
                 stats["dropped_empty_novel"] += 1
@@ -268,19 +301,39 @@ class TextProcessor:
                 suffix = " ".join(words[left:right])
                 # Keep original spelling. Fuzzy name replacement can change attribution.
                 suffix = self._LABEL.sub(lambda m: f"[{m.group(1) or m.group(2)}]", suffix)
-                can_join = (continues and result and previous and result[-1][1].endswith(previous[-1])
-                            and not words[left - 1].endswith((".", "!", "?")) and not suffix.startswith("["))
-                if can_join:
-                    start, prefix = result[-1]
-                    result[-1] = (start, f"{prefix} {suffix}")
-                else:
-                    result.append((timestamp, suffix))
+                # Keep the new timestamp for each speaker following an extended turn.
+                turns = list(self._turns(suffix, layout.speakers)) if layout and layout.speakers else [suffix]
+                if tail_index is not None and right == len(words):
+                    start, prefix = result[tail_index]
+                    can_join = (continues and left > 0 and previous and prefix.split()[-1] == previous[-1]
+                                and not words[left - 1].endswith((".", "!", "?")) and not turns[0].startswith("["))
+                    if can_join:
+                        result[tail_index] = (start, f"{prefix} {turns.pop(0)}")
+                    else:
+                        extended = self._extension(prefix, previous, turns[0].split(), min_sentence_words)
+                        if extended is not None:
+                            result[tail_index] = (start, extended)
+                            stats["progressive_extensions"] += 1
+                            turns.pop(0)
+                for turn in turns:
+                    result.append((timestamp, turn))
+                    if right == len(words):
+                        tail_index = len(result) - 1
             previous = words
 
         stats["chunks_emitted"] = len(result)
         self._last_post_process_stats = stats
         self.logger.info("Transcript diagnostics %s", stats)
         return result
+
+    @classmethod
+    def _turns(cls, text, speakers):
+        start = 0
+        for match in cls._SPEAKER.finditer(text):
+            if match.start() and match.group()[1:-1] in speakers:
+                yield text[start:match.start()].rstrip()
+                start = match.start()
+        yield text[start:]
 
     def truncate_for_display(self, text: str, max_chars: int = 50, max_lines: int = 2) -> str:
         """

@@ -1,6 +1,9 @@
-Windows title bar icon
+Windows capture controls and transcript improvements
 
-- Restored the CaptiOCR logo next to the window title when running the portable EXE, the installed app or the Python source.
-- Packaged the original small and large logo artwork as Windows icon resources. The portable EXE now finds its own icons without an external resources folder.
+- Click Locate in the main window to highlight the outline and reveal controls for 2.4 seconds, even while paused. Drag the timer or outer border to move the area. The center stays clickable.
+- Choose Settings > Capture transparency > Reveal toolbar on hover to make the controls easier to find. The option starts off and is saved with your profile.
+- The capture overlay is raised without requesting keyboard focus on Windows. Monitor checks use one DPI reading per display and log layout changes. A temporary display detection failure suspends OCR until the layout can be verified.
+- Progressive captions can now continue while a previous sentence is being corrected. Captions mode recognizes recurring Teams-style speaker headings and flags possible clipped lines with [?]. Check inferred speakers and important statements against RAW.
+- Reprocess a previous RAW capture from the File menu to try the updated algorithm. The original files are preserved. A local comparison script is included in the source.
 
-This Windows update leaves capture, OCR and saved settings unchanged.
+This update targets Windows. The separate macOS release is unchanged.

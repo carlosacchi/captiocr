@@ -29,6 +29,7 @@ class Settings:
         self.language = "English"
         self.debug_enabled = False
         self.capture_transparency = DEFAULT_CAPTURE_TRANSPARENCY
+        self.reveal_on_hover = False
         self.text_similarity_threshold = 0.85  # Recall-first default
         self.use_caption_mode = True  # Caption Mode is default
         self.custom_tessdata_path = ""
@@ -317,6 +318,7 @@ class Settings:
             'language': self.language,
             'debug_enabled': self.debug_enabled,
             'capture_transparency': self.capture_transparency,
+            'reveal_on_hover': self.reveal_on_hover,
             'text_similarity_threshold': self.text_similarity_threshold,
             'use_caption_mode': self.use_caption_mode,
             'custom_tessdata_path': self.custom_tessdata_path,
@@ -341,6 +343,7 @@ class Settings:
             self.logger.warning("Invalid capture transparency. Using the default.")
             transparency = DEFAULT_CAPTURE_TRANSPARENCY
         self.capture_transparency = int(transparency)
+        self.reveal_on_hover = settings_dict.get('reveal_on_hover') is True
 
         # Load basic settings
         self.language = settings_dict.get('language', self.language)

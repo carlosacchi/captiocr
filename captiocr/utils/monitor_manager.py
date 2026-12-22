@@ -54,7 +54,7 @@ class MonitorManager:
         """Initialize monitor manager."""
         self.logger = logging.getLogger('CaptiOCR.MonitorManager')
         self.monitors: list[MonitorInfo] = []
-        self._dpi_context = None
+        self._refresh_failed = False
         # Log current DPI awareness status
         self._log_dpi_awareness_status()
         # Don't set DPI awareness here - it should be set at application startup
@@ -68,13 +68,15 @@ class MonitorManager:
 
         # Try to get current DPI awareness context (Windows 10 1607+)
         try:
-            context = ctypes.windll.user32.GetProcessDpiAwarenessContext()
-            awareness = ctypes.windll.user32.GetAwarenessFromDpiAwarenessContext(context)
+            get_context = ctypes.windll.user32.GetThreadDpiAwarenessContext
+            get_context.restype = ctypes.c_void_p
+            context = get_context()
+            awareness = ctypes.windll.user32.GetAwarenessFromDpiAwarenessContext(ctypes.c_void_p(context))
             awareness_names = {
-                0: "DPI_AWARENESS_INVALID",
-                1: "DPI_AWARENESS_UNAWARE",
-                2: "DPI_AWARENESS_SYSTEM_AWARE",
-                3: "DPI_AWARENESS_PER_MONITOR_AWARE"
+                -1: "DPI_AWARENESS_INVALID",
+                0: "DPI_AWARENESS_UNAWARE",
+                1: "DPI_AWARENESS_SYSTEM_AWARE",
+                2: "DPI_AWARENESS_PER_MONITOR_AWARE"
             }
             awareness_name = awareness_names.get(awareness, f"Unknown ({awareness})")
             self.logger.info(f"Current DPI awareness: {awareness_name}")
@@ -97,208 +99,115 @@ class MonitorManager:
                 self.logger.debug(f"Could not get DPI awareness (fallback): {e2}")
 
     def refresh_monitors(self) -> bool:
-        """
-        Refresh monitor information. Called on START button and when needed.
-        
-        Returns:
-            True if monitors were successfully detected
-        """
-        old_count = len(self.monitors)
-        self.monitors.clear()
-        
-        if sys.platform != 'win32':
-            self._add_default_monitor()
-            new_count = len(self.monitors)
-            self.logger.info(f"Monitor refresh: {old_count} -> {new_count} monitor(s) (non-Windows)")
-            return new_count > 0
-        
-        try:
-            # Temporarily set DPI awareness just for monitor detection
-            # First enumerate monitors without DPI awareness to get correct positions
-            # Define proper Win32 callback signature for EnumDisplayMonitors
-            # BOOL CALLBACK MonitorEnumProc(HMONITOR hMonitor, HDC hdcMonitor, LPRECT lprcMonitor, LPARAM dwData)
-            MonitorEnumProc = ctypes.WINFUNCTYPE(
-                ctypes.c_bool,
-                ctypes.wintypes.HANDLE,  # HMONITOR (pointer-sized)
-                ctypes.wintypes.HDC,     # HDC (pointer-sized)
-                ctypes.POINTER(ctypes.wintypes.RECT),  # LPRECT
-                ctypes.wintypes.LPARAM   # LPARAM (pointer-sized)
-            )
-            
-            # Callback function
-            def callback(hMonitor, hdcMonitor, lprcMonitor, dwData):
-                self._process_monitor(hMonitor)
-                return True
-            
-            # Enumerate monitors
-            proc = MonitorEnumProc(callback)
-            success = ctypes.windll.user32.EnumDisplayMonitors(0, 0, proc, 0)
-            
-            if not success or len(self.monitors) == 0:
-                self.logger.warning("Monitor enumeration failed, adding default monitor")
+        """Publish only complete snapshots. Keep the last good layout on transient errors."""
+        if sys.platform != "win32":
+            if not self.monitors:
                 self._add_default_monitor()
-            
-            # Update DPI for each monitor
-            if len(self.monitors) > 0:
-                self.logger.info("Starting DPI detection for all monitors...")
-                for i, monitor in enumerate(self.monitors):
-                    if monitor.handle:
-                        self.logger.info(f"Detecting DPI for Monitor {i+1} ({monitor.name}, handle={monitor.handle})")
-                        dpi = self._get_monitor_dpi(monitor.handle)
-                        monitor.dpi = dpi
-                        monitor.scale_factor = dpi / self.DEFAULT_DPI
-                        self.logger.info(f"Monitor {i+1} final DPI: {dpi}, Scale: {monitor.scale_factor:.2f}")
-                            
-                    # Log warning if DPI detection may have failed
-                    if monitor.dpi == 96:
-                        if i == 0:  # Primary monitor
-                            self.logger.warning("Primary monitor showing 96 DPI - this may indicate DPI detection issues")
-                        else:  # Secondary monitors
-                            self.logger.warning(f"Monitor {i+1} DPI detection may have failed (showing 96 DPI)")
-                
-                self.logger.info("DPI detection completed for all monitors")
-            
-            new_count = len(self.monitors)
-            self.logger.info(f"Monitor refresh: {old_count} -> {new_count} monitor(s)")
-            
-            # Log monitor details
-            for i, monitor in enumerate(self.monitors):
-                self.logger.info(
-                    f"Monitor {i+1}: {monitor.name} - {monitor.width}x{monitor.height} "
-                    f"@ ({monitor.x},{monitor.y}) - DPI={monitor.dpi} Scale={monitor.scale_factor:.2f}"
-                )
-            
-            
-            return new_count > 0
-            
-        except _WIN_API_ERRORS as e:
-            self.logger.error(f"Error refreshing monitors: {e}")
-            self._add_default_monitor()
-            return len(self.monitors) > 0
-    
-    def _process_monitor(self, hMonitor: int) -> None:
-        """Process a single monitor."""
+            return bool(self.monitors)
+
         try:
-            # Get monitor info
-            class MONITORINFOEX(ctypes.Structure):
-                _fields_ = [
-                    ("cbSize", ctypes.wintypes.DWORD),
-                    ("rcMonitor", ctypes.wintypes.RECT),
-                    ("rcWork", ctypes.wintypes.RECT),
-                    ("dwFlags", ctypes.wintypes.DWORD),
-                    ("szDevice", ctypes.c_wchar * 32)
-                ]
-            
-            info = MONITORINFOEX()
-            info.cbSize = ctypes.sizeof(MONITORINFOEX)
-            
-            if not ctypes.windll.user32.GetMonitorInfoW(hMonitor, ctypes.byref(info)):
-                return
-            
-            # Get DPI for this specific monitor
-            dpi = self._get_monitor_dpi(hMonitor)
-            
-            # Create monitor info
-            monitor = MonitorInfo(
-                handle=hMonitor,
-                name=info.szDevice,
-                primary=bool(info.dwFlags & 1),  # MONITORINFOF_PRIMARY
-                x=info.rcMonitor.left,
-                y=info.rcMonitor.top,
-                width=info.rcMonitor.right - info.rcMonitor.left,
-                height=info.rcMonitor.bottom - info.rcMonitor.top,
-                work_x=info.rcWork.left,
-                work_y=info.rcWork.top,
-                work_width=info.rcWork.right - info.rcWork.left,
-                work_height=info.rcWork.bottom - info.rcWork.top,
-                dpi=dpi,
-                scale_factor=dpi / self.DEFAULT_DPI
-            )
-            
-            self.monitors.append(monitor)
-            
-        except _WIN_API_ERRORS as e:
-            self.logger.error(f"Error processing monitor: {e}")
-    
+            detected = self._enumerate_monitors()
+        except _WIN_API_ERRORS as exc:
+            self.logger.debug("Display enumeration failed: %s", exc)
+            detected = []
+        if not detected:
+            if not self._refresh_failed:
+                self.logger.warning("Cannot refresh displays. Keeping the last known layout.")
+            self._refresh_failed = True
+            return False
+
+        detected.sort(key=lambda m: (not m.primary, m.name, m.x, m.y))
+        if detected != self.monitors or self._refresh_failed:
+            self.monitors = detected
+            self.logger.info("Display layout: %s", ", ".join(
+                f"{m.name} {m.width}x{m.height} at ({m.x},{m.y}) {m.dpi} DPI" for m in detected
+            ))
+        self._refresh_failed = False
+        return True
+
+    def _enumerate_monitors(self) -> list[MonitorInfo]:
+        handles = []
+        callback_type = ctypes.WINFUNCTYPE(
+            ctypes.wintypes.BOOL, ctypes.wintypes.HANDLE, ctypes.wintypes.HDC,
+            ctypes.POINTER(ctypes.wintypes.RECT), ctypes.wintypes.LPARAM,
+        )
+
+        @callback_type
+        def collect(handle, _dc, _rect, _data):
+            handles.append(handle)
+            return True
+
+        if not ctypes.windll.user32.EnumDisplayMonitors(0, 0, collect, 0):
+            return []
+        return [self._process_monitor(handle) for handle in handles]
+
+    def _process_monitor(self, hMonitor: int) -> MonitorInfo:
+        """Read geometry and effective DPI once per display."""
+        # Get monitor info
+        class MONITORINFOEX(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", ctypes.wintypes.DWORD),
+                ("rcMonitor", ctypes.wintypes.RECT),
+                ("rcWork", ctypes.wintypes.RECT),
+                ("dwFlags", ctypes.wintypes.DWORD),
+                ("szDevice", ctypes.c_wchar * 32)
+            ]
+
+        info = MONITORINFOEX()
+        info.cbSize = ctypes.sizeof(MONITORINFOEX)
+
+        if not ctypes.windll.user32.GetMonitorInfoW(ctypes.wintypes.HANDLE(hMonitor), ctypes.byref(info)):
+            raise ctypes.WinError()
+
+        # Get DPI for this specific monitor
+        dpi = self._get_monitor_dpi(hMonitor)
+
+        # Create monitor info
+        return MonitorInfo(
+            handle=hMonitor,
+            name=info.szDevice,
+            primary=bool(info.dwFlags & 1),  # MONITORINFOF_PRIMARY
+            x=info.rcMonitor.left,
+            y=info.rcMonitor.top,
+            width=info.rcMonitor.right - info.rcMonitor.left,
+            height=info.rcMonitor.bottom - info.rcMonitor.top,
+            work_x=info.rcWork.left,
+            work_y=info.rcWork.top,
+            work_width=info.rcWork.right - info.rcWork.left,
+            work_height=info.rcWork.bottom - info.rcWork.top,
+            dpi=dpi,
+            scale_factor=dpi / self.DEFAULT_DPI
+        )
+
     def _get_monitor_dpi(self, hMonitor: int) -> int:
         """Get DPI for a specific monitor with multiple fallback methods."""
-        self.logger.debug(f"Getting DPI for monitor handle: {hMonitor}")
-        
-        # Method 1: GetDpiForMonitor (most accurate for per-monitor DPI)
+        handle = ctypes.wintypes.HANDLE(hMonitor)
         try:
-            dpi_x = ctypes.c_uint()
-            dpi_y = ctypes.c_uint()
-            
-            result = ctypes.windll.shcore.GetDpiForMonitor(
-                hMonitor,
-                self.MDT_EFFECTIVE_DPI,
-                ctypes.byref(dpi_x),
-                ctypes.byref(dpi_y)
+            dpi_x, dpi_y = ctypes.c_uint(), ctypes.c_uint()
+            status = ctypes.windll.shcore.GetDpiForMonitor(
+                handle, self.MDT_EFFECTIVE_DPI, ctypes.byref(dpi_x), ctypes.byref(dpi_y)
             )
-            
-            if result == 0:  # S_OK
-                self.logger.info(f"GetDpiForMonitor success for monitor {hMonitor}: {dpi_x.value} DPI")
+            if status == 0 and dpi_x.value:
                 return dpi_x.value
-            else:
-                self.logger.warning(f"GetDpiForMonitor failed with HRESULT: 0x{result:08X}")
-        except _WIN_API_ERRORS as e:
-            self.logger.warning(f"GetDpiForMonitor exception: {e}")
-        
-        # Method 2: GetScaleFactorForMonitor (Windows 8.1+)
+        except _WIN_API_ERRORS as exc:
+            self.logger.debug("Cannot read effective DPI: %s", exc)
+
         try:
-            scale_factor = ctypes.c_uint()
-            result = ctypes.windll.shcore.GetScaleFactorForMonitor(hMonitor, ctypes.byref(scale_factor))
-            if result == 0:  # S_OK
-                # Scale factor is a percentage (100, 125, 150, etc.)
-                dpi = int(self.DEFAULT_DPI * (scale_factor.value / 100.0))
-                self.logger.info(f"GetScaleFactorForMonitor success for monitor {hMonitor}: {scale_factor.value}% = {dpi} DPI")
-                return dpi
-            else:
-                self.logger.warning(f"GetScaleFactorForMonitor failed with HRESULT: 0x{result:08X}")
-        except _WIN_API_ERRORS as e:
-            self.logger.warning(f"GetScaleFactorForMonitor exception: {e}")
-        
-        # Method 3: Get DPI from monitor device context
+            scale = ctypes.c_uint()
+            if ctypes.windll.shcore.GetScaleFactorForMonitor(handle, ctypes.byref(scale)) == 0 and scale.value:
+                return round(self.DEFAULT_DPI * scale.value / 100)
+        except _WIN_API_ERRORS as exc:
+            self.logger.debug("Cannot read monitor scale: %s", exc)
+
+        for previous in self.monitors:
+            if previous.handle == hMonitor:
+                return previous.dpi
         try:
-            # Get monitor info to get device name
-            class MONITORINFOEX(ctypes.Structure):
-                _fields_ = [
-                    ("cbSize", ctypes.wintypes.DWORD),
-                    ("rcMonitor", ctypes.wintypes.RECT),
-                    ("rcWork", ctypes.wintypes.RECT),
-                    ("dwFlags", ctypes.wintypes.DWORD),
-                    ("szDevice", ctypes.c_wchar * 32)
-                ]
-            
-            info = MONITORINFOEX()
-            info.cbSize = ctypes.sizeof(MONITORINFOEX)
-            
-            if ctypes.windll.user32.GetMonitorInfoW(hMonitor, ctypes.byref(info)):
-                # Create DC for this specific monitor
-                hdc = ctypes.windll.user32.CreateDCW(info.szDevice, None, None, None)
-                if hdc:
-                    dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
-                    ctypes.windll.gdi32.DeleteDC(hdc)
-                    if dpi > 0:
-                        self.logger.info(f"Monitor DC DPI for {info.szDevice}: {dpi} DPI")
-                        return dpi
-        except _WIN_API_ERRORS as e:
-            self.logger.warning(f"Monitor DC DPI detection exception: {e}")
-        
-        # Method 4: System DPI fallback
-        try:
-            hdc = ctypes.windll.user32.GetDC(0)
-            dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
-            ctypes.windll.user32.ReleaseDC(0, hdc)
-            self.logger.warning(f"Using system DPI fallback: {dpi} DPI")
-            return dpi
-        except _WIN_API_ERRORS as e:
-            self.logger.error(f"System DPI fallback failed: {e}")
-        
-        # Final fallback
-        self.logger.error(f"All DPI detection methods failed for monitor {hMonitor}, using default {self.DEFAULT_DPI} DPI")
-        return self.DEFAULT_DPI
-    
+            return ctypes.windll.user32.GetDpiForSystem() or self.DEFAULT_DPI
+        except _WIN_API_ERRORS as exc:
+            self.logger.debug("Cannot read system DPI: %s", exc)
+            return self.DEFAULT_DPI
+
     def _add_default_monitor(self) -> None:
         """Add a default monitor when enumeration fails."""
         try:

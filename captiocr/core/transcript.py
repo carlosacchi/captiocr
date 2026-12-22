@@ -9,7 +9,7 @@ from ..config.constants import APP_VERSION
 from ..models.capture_config import CaptureConfig
 from .text_processor import TextProcessor
 
-ALGORITHM = "ordered-overlap-1"
+ALGORITHM = "progressive-overlap-3"
 STAMP = re.compile(r"^\[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\]")
 EVENT = "# CaptiOCR "
 OPTIONS = ("emit_score_threshold", "freq_window_size", "frame_window", "min_sentence_words")
@@ -76,7 +76,9 @@ def reprocess(path, name=None, config=None):
         return None
     settings = options(config or recorded_config(metadata))
     processor = TextProcessor()
-    processed = processor.filter_duplicate_blocks_aggressive(blocks, **settings)
+    processed = processor.filter_duplicate_blocks_aggressive(
+        blocks, caption_mode=metadata.get("Caption mode", "").lower() == "true", **settings
+    )
     if name and (Path(name).name != name or name in (".", "..") or re.search(r'[<>:"/\\|?*]', name)):
         raise ValueError("Choose a filename without a directory or special characters.")
     output = path.with_name(f"{name or path.stem}_processed.txt")

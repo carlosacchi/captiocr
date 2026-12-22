@@ -14,7 +14,7 @@ This guide describes the Windows source in this branch. Check the release notes 
 
 ## Key features on Windows
 
-- Select a region across connected displays, drag the timer to move it, or use **Redraw** to resize it.
+- Select a region across connected displays, drag the timer or border to move it, or use **Redraw** to resize it.
 - **Pause** and **Resume** keep the same session and text file. The timer shows active capture time.
 - Choose English, Italian, French, Spanish, German or Portuguese. Save settings as named profiles.
 - Follow the latest caption and OCR confidence, then reprocess the RAW file with different settings.
@@ -68,7 +68,9 @@ The application will automatically detect standard installation paths.
    (`--psm 3`). **Document** assumes a uniform text block (`--psm 6`). Both modes use the same local OCR engine.
 3. Choose **Start capture**, draw a rectangle at least 70 × 70 pixels and press **Enter**.
    **Esc** or right-click cancels. Avoid gaps between displays.
-4. Drag the toolbar timer to move the rectangle. Choose **Redraw** to select another area.
+4. Drag the timer or the outer border to move the rectangle. Clicks in the center reach the app underneath.
+   Choose **Locate** in the main window to reveal the controls and highlight the outline for 2.4 seconds.
+   Locate works while paused and keeps the selected area. Choose **Redraw** to select another area.
    OCR pauses while moving or selecting. **Enter** applies the selection and **Esc** restores the previous one.
    A manual pause stays active across Redraw. When no toolbar fits outside the selection, use the main window.
 5. Choose **Stop** or press **Ctrl+Q**. Wait for ongoing work to finish.
@@ -81,7 +83,8 @@ The application will automatically detect standard installation paths.
 Choose **Settings → Capture transparency** before or during a capture. The toolbar and outline
 start at 90% transparency. Select 75%, 50%, or 25% for more contrast, or 0% for opaque controls.
 The change takes effect immediately, including while paused, and is saved with your settings.
-Redraw keeps the selected level. The caption area stays clear and the selection screen is unchanged.
+Enable **Reveal toolbar on hover** in the same menu to make the toolbar opaque while the pointer
+is over it. This option starts off and is saved with each profile. Redraw keeps the selected level. The caption area stays clear and the selection screen is unchanged.
 The controls can still appear in a shared screen or recording.
 
 ### Timing and confidence
@@ -94,8 +97,9 @@ An OCR operation can take longer than the configured interval. Empty readings al
 the minimum interval. Identical images skip OCR up to the maximum interval. Every pixel change
 triggers OCR at the next check. A shorter minimum can help with fast captions but increases workload.
 
-The OCR score is Tesseract's average word confidence for the latest reading, on a scale of 0 to 100.
-A dash indicates no score. All words are retained regardless of confidence. This score cannot verify meaning.
+The OCR score is Tesseract's rounded average word confidence for the latest reading, on a scale of 0 to 100.
+For example, scores of 95, 5 and 80 give a displayed value of 60. All three words are saved.
+A dash indicates no score. This value cannot verify meaning or estimate accuracy across a meeting.
 Use high contrast, enlarge small captions and keep controls outside the capture area.
 
 ### From screenshot to transcript
@@ -109,6 +113,10 @@ coordinates, including negative origins. CaptiOCR passes only the selected crop 
 - **Processed** text joins ordered overlapping captions. Internal corrections are retained with context,
   even when a new suffix follows. Conflicting readings can both appear. Speaker labels keep their spelling.
   Short answers, signs and numbers have no minimum score. A word change can be an OCR error.
+  An open sentence can continue across a correction to an earlier line. In Captions mode, repeated
+  Teams-style speaker headings can start separate turns. Brackets indicate inferred labels. Check
+  attribution against RAW. A leading `[?]` marks a possible clipped line whose words have been kept.
+  Document mode skips this layout detection.
 - **Settings → Configure Post-Processing** controls overlap length and the frequency and voting windows
   for isolated border noise. The legacy minimum sentence length now controls overlap. Words never have
   to meet a frequency threshold. Old similarity fields in profiles no longer filter live readings.
@@ -128,6 +136,20 @@ python scripts/reprocess_capture.py path/to/raw.txt optional_output_name
 ```
 
 The new file is saved next to RAW, with a numeric suffix if needed. No existing transcript is overwritten.
+
+### Compare transcripts locally
+
+Run the following command on two versions of the same capture. It prints aggregate counts only.
+
+```bash
+python scripts/compare_capture.py raw.txt earlier_processed.txt newer_processed.txt
+```
+
+The repeat metric counts normalized words in matching runs of eight or more words in another,
+earlier row within 30 seconds. Speaker turns and punctuation can affect these results. The tool
+also checks the presence of distinct number forms and three-word sequences around selected English
+and Italian negations or numbers. Matches can span lines. Counts help locate regressions but cannot
+verify what was said or distinguish every intentional repetition.
 
 ---
 

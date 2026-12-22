@@ -294,6 +294,7 @@ class MainWindow:
         self.interval_status_var = tk.StringVar(value="Interval: --")
         self.debug_enabled = tk.BooleanVar(value=False)
         self.transparency_var = tk.IntVar(value=DEFAULT_CAPTURE_TRANSPARENCY)
+        self.reveal_on_hover = tk.BooleanVar(value=False)
         self.use_caption_mode = tk.BooleanVar(value=True)  # Internal: True = Caption Mode
         self.use_document_mode = tk.BooleanVar(value=False)  # UI: False = Caption Mode default
         
@@ -388,6 +389,10 @@ class MainWindow:
             transparency_menu.add_radiobutton(
                 label=label, variable=self.transparency_var, value=level, command=self._change_transparency
             )
+        transparency_menu.add_separator()
+        transparency_menu.add_checkbutton(
+            label="Reveal toolbar on hover", variable=self.reveal_on_hover, command=self._change_transparency
+        )
         settings_menu.add_command(
             label="Configure Capture Interval...",
             command=self._configure_interval
@@ -449,8 +454,9 @@ class MainWindow:
             relief=tk.FLAT, font=("Segoe UI", 11, "bold"), pady=7, cursor="hand2"
         )
         self.start_button.pack(side=tk.RIGHT, fill=tk.X, expand=True)
-        self.pause_button = ttk.Button(self.actions, text="Pause", command=self._toggle_pause)
-        self.redraw_button = ttk.Button(self.actions, text="Redraw", command=self._redraw)
+        self.pause_button = ttk.Button(self.actions, text="Pause", width=7, command=self._toggle_pause)
+        self.redraw_button = ttk.Button(self.actions, text="Redraw", width=7, command=self._redraw)
+        self.locate_button = ttk.Button(self.actions, text="Locate", width=7, command=self._locate)
         preview = row(14)
         label(preview, "Live preview", 10, ink, "bold").pack(side=tk.LEFT)
         self.timer_label = label(preview, "", 9, accent)
@@ -490,6 +496,7 @@ class MainWindow:
         if active:
             self.pause_button.pack(side=tk.LEFT, padx=(0, 6), fill=tk.Y)
             self.redraw_button.pack(side=tk.LEFT, padx=(0, 6), fill=tk.Y)
+            self.locate_button.pack(side=tk.LEFT, padx=(0, 6), fill=tk.Y)
             self.start_button.config(text="Stop", bg="#ba303d", activebackground="#942636")
         else:
             self._paused = False
@@ -498,6 +505,7 @@ class MainWindow:
             self.timer_label.config(text="")
             self.quality_label.config(text="")
             self.redraw_button.pack_forget()
+            self.locate_button.pack_forget()
             self.start_button.config(text="Start capture", bg="#2159be", activebackground="#184596", state=tk.NORMAL)
             self._show_interval_range()
 
@@ -542,6 +550,7 @@ class MainWindow:
         self.selected_lang.set(self.settings.language)
         self.debug_enabled.set(self.settings.debug_enabled)
         self.transparency_var.set(self.settings.capture_transparency)
+        self.reveal_on_hover.set(self.settings.reveal_on_hover)
         self.use_caption_mode.set(self.settings.use_caption_mode)
         self.use_document_mode.set(not self.settings.use_caption_mode)
         self.text_processor.similarity_threshold = self.settings.text_similarity_threshold
@@ -571,6 +580,10 @@ class MainWindow:
         self.pause_button.config(text=action)
         self.capture_window.pause_button.config(text=action)
         self.status_var.set("Paused" if self._paused else "Capturing")
+
+    def _locate(self):
+        if self.is_capturing and not self._stopping and not self.selection_window and self.capture_window:
+            self.capture_window.locate()
 
     def _redraw(self):
         if self.is_capturing and not self._stopping and not self.selection_window:
@@ -643,6 +656,7 @@ class MainWindow:
             self.capture_window = CaptureWindow(
                 self.root, self.capture_area, self.monitor_manager, transparency=self.settings.capture_transparency
             )
+            self.capture_window.reveal_on_hover = self.settings.reveal_on_hover
             self.capture_window.on_stop = self._stop_capture
             self.capture_window.on_redraw = self._redraw
             self.capture_window.on_pause = self._toggle_pause
@@ -655,6 +669,7 @@ class MainWindow:
             self.is_capturing = True
             self.status_var.set("Capturing")
             self._session_controls(True)
+            self._display_retry = False
             self._monitor_check = time.monotonic()
             self.root.after(100, self._poll_capture)
         except Exception as exc:
@@ -666,19 +681,38 @@ class MainWindow:
                 self._cleanup_capture()
             messagebox.showerror("Capture failed", str(exc))
 
+    def _check_displays(self):
+        previous = self.monitor_manager.monitors
+        if not self.monitor_manager.refresh_monitors():
+            # A docking transition can temporarily leave the desktop unavailable.
+            self._display_retry = True
+            self.screen_capture.hold("display", True)
+            self.status_var.set("Checking displays...")
+            return
+        if not self.monitor_manager.validate_capture_area(self.capture_area):
+            self._redraw()
+        elif self.monitor_manager.monitors != previous:
+            # A valid rectangle can still have a new virtual desktop origin.
+            self.screen_capture.set_capture_area(self.capture_area)
+            self.capture_window.refresh_position()
+        if self._display_retry:
+            self._display_retry = False
+            self.screen_capture.hold("display", False)
+            if not self.selection_window:
+                self.status_var.set("Paused" if self._paused else "Capturing")
+
     def _poll_capture(self):
         if not self.is_capturing or self._stopping:
             return
         if not self.screen_capture.is_running:
             self._stop_capture()
             return
-        if not self.selection_window and time.monotonic() - self._monitor_check >= 5:
+        check_interval = 1 if self._display_retry else 5
+        if not self.selection_window and time.monotonic() - self._monitor_check >= check_interval:
             self._monitor_check = time.monotonic()
-            if (not self.monitor_manager.refresh_monitors()
-                    or not self.monitor_manager.validate_capture_area(self.capture_area)):
-                self._redraw()
-                if not self.is_capturing or self._stopping:
-                    return
+            self._check_displays()
+            if not self.is_capturing or self._stopping:
+                return
         try:
             while True:
                 self._update_captured_text(self._updates.get_nowait())
@@ -879,7 +913,9 @@ class MainWindow:
     def _change_transparency(self) -> None:
         percent = self.transparency_var.get()
         self.settings.capture_transparency = percent
+        self.settings.reveal_on_hover = self.reveal_on_hover.get()
         if self.capture_window is not None:
+            self.capture_window.reveal_on_hover = self.settings.reveal_on_hover
             self.capture_window.set_transparency(percent)
         if not self.settings.save_last_config():
             messagebox.showwarning("Settings", "Capture transparency applies only to this session.")
@@ -1047,10 +1083,11 @@ capture. See Help → Privacy & Security for details.
 
         text_widget.insert(tk.END, "\nDuring Capture\n", "section")
         text_widget.insert(tk.END, (
-            "5.  Drag the timer to move the area. Select Redraw to change\n"
+            "5.  Drag the timer or border. Select Redraw to change\n"
             "     its size or display. Enter confirms and Esc restores it.\n"
+            "     Locate highlights the area for 2.4 seconds.\n"
             "6.  Pause and Resume keep one file. The timer excludes pauses.\n"
-            "7.  OCR shows mean word confidence, not measured accuracy.\n"
+            "7.  OCR shows the latest average word confidence.\n"
             "     The RAW file is saved automatically while capturing.\n"
         ), "body")
 

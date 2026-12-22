@@ -1,4 +1,4 @@
-0.23.5
+0.24.2
 22/12/2026
 CaptiOCR
 Author: Carlo Sacchi
