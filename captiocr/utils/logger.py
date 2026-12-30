@@ -1,21 +1,22 @@
 """
 Logging configuration and utilities.
 """
+from __future__ import annotations
+
 import logging
 import sys
 from datetime import datetime
-from typing import Optional
 
-from ..config.constants import LOGS_DIR, LOG_FORMAT, LOG_DATE_FORMAT
+from ..config.constants import LOG_DATE_FORMAT, LOG_FORMAT, LOGS_DIR
 
 
 class LoggerSetup:
     """Configure and manage application logging."""
     
-    _instance: Optional['LoggerSetup'] = None
-    _logger: Optional[logging.Logger] = None
+    _instance: LoggerSetup | None = None
+    _logger: logging.Logger | None = None
     
-    def __new__(cls) -> 'LoggerSetup':
+    def __new__(cls):
         """Singleton pattern implementation."""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
@@ -107,4 +108,4 @@ def log_exception(logger: logging.Logger, exception: Exception,
         exception: Exception to log
         message: Additional context message
     """
-    logger.error(f"{message}: {str(exception)}", exc_info=True)
+    logger.error("%s: %s", message, exception, exc_info=exception)

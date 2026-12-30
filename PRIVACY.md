@@ -9,7 +9,10 @@ content to any remote service.
 * **Screen pixels** from the rectangular region you select. Pixels are
   fed to the local Tesseract OCR engine. On macOS, acquisition uses a temporary
   PNG that is deleted after loading. Normal capture does not retain screenshots.
-* **Recognized text**, which is appended to a capture file on disk.
+* **Recognized text** is written to a timestamped RAW file with session settings,
+  selected coordinates, area changes, OCR version and final counters. Processing
+  creates a separate transcript. Cancelling the naming dialog retains RAW.
+  Optional visual polling keeps the last compared pixels in memory during capture.
 * The **`Ctrl+Q` keyboard event**, observed via a global hotkey hook on Windows.
   On macOS it is an in-app binding that requires CaptiOCR to have focus. No
   other keystrokes are inspected, logged, or transmitted.
@@ -29,13 +32,16 @@ The following subfolders are created on first run:
 
 | Folder      | Contents                                                     |
 | ----------- | ------------------------------------------------------------ |
-| `captures/` | Timestamped `.txt` files containing captured text            |
+| `captures/` | RAW readings and separately processed `.txt` transcripts    |
 | `config/`   | JSON files with your saved settings/profiles                 |
 | `logs/`     | Application logs (one file per session)                      |
 | `tessdata/` | Tesseract language models you downloaded from inside the app |
 
 You can delete any of these folders at any time. CaptiOCR will recreate
 them on the next run.
+
+Reprocessing writes a new transcript alongside the selected RAW file, which
+can be outside the data folder. Local comparison reports aggregate counts.
 
 The opt-in `--validate-synthetic` diagnostic writes synthetic images, raw and
 processed text, and a report into the new directory you specify. Its `--screen`

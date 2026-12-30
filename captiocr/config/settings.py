@@ -2,13 +2,18 @@
 Application settings and preferences management.
 """
 import json
-import os
-from pathlib import Path
-from typing import Dict, Any, List
-from datetime import datetime
 import logging
+import os
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any
 
-from ..config.constants import CONFIG_DIR
+from ..config.constants import (
+    CAPTURE_TRANSPARENCY_LEVELS,
+    CONFIG_DIR,
+    DEFAULT_CAPTURE_TRANSPARENCY,
+)
 from ..models.capture_config import CaptureConfig
 
 
@@ -23,6 +28,8 @@ class Settings:
         # Default settings
         self.language = "English"
         self.debug_enabled = False
+        self.capture_transparency = DEFAULT_CAPTURE_TRANSPARENCY
+        self.reveal_on_hover = False
         self.text_similarity_threshold = 0.85  # Recall-first default
         self.use_caption_mode = True  # Caption Mode is default
         self.custom_tessdata_path = ""
@@ -119,7 +126,7 @@ class Settings:
             self.logger.info(f"Monitor config updated: Primary={self.monitors['primary']}, "
                            f"Secondary={self.monitors['secondary']}")
             
-        except Exception as e:
+        except (AttributeError, TypeError) as e:
             self.logger.error(f"Error updating monitor config: {e}")
     
     def get_scale_factor_for_coordinates(self, x: int, y: int) -> float:
@@ -168,13 +175,21 @@ class Settings:
             
             profile_path = self.get_profile_path(profile_name)
             
-            with open(profile_path, 'w', encoding='utf-8') as f:
-                json.dump(settings_dict, f, indent=2, ensure_ascii=False)
-            
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", dir=profile_path.parent,
+                                                 encoding="utf-8", delete=False) as output:
+                    temporary = Path(output.name)
+                    json.dump(settings_dict, output, indent=2, ensure_ascii=False)
+                temporary.replace(profile_path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+
             self.logger.info(f"Settings saved to profile: {profile_name}")
             return True
             
-        except Exception as e:
+        except (OSError, TypeError, ValueError) as e:
             self.logger.error(f"Error saving settings: {e}")
             return False
     
@@ -202,11 +217,11 @@ class Settings:
             self.logger.info(f"Settings loaded from profile: {profile_name}")
             return True
             
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError) as e:
             self.logger.error(f"Error loading settings: {e}")
             return False
     
-    def list_profiles(self) -> List[Dict[str, Any]]:
+    def list_profiles(self) -> list[dict[str, Any]]:
         """
         List all available settings profiles.
         
@@ -227,7 +242,7 @@ class Settings:
                 }
                 profiles.append(profile_info)
                 
-            except Exception as e:
+            except (OSError, ValueError, AttributeError) as e:
                 self.logger.warning(f"Error reading profile {file_path}: {e}")
         
         return sorted(profiles, key=lambda x: x['saved_date'], reverse=True)
@@ -288,11 +303,11 @@ class Settings:
                 self.logger.warning(f"Profile not found: {profile_name}")
                 return False
                 
-        except Exception as e:
+        except (OSError, ValueError) as e:
             self.logger.error(f"Error deleting profile: {e}")
             return False
     
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """
         Convert settings to dictionary.
         
@@ -302,6 +317,8 @@ class Settings:
         return {
             'language': self.language,
             'debug_enabled': self.debug_enabled,
+            'capture_transparency': self.capture_transparency,
+            'reveal_on_hover': self.reveal_on_hover,
             'text_similarity_threshold': self.text_similarity_threshold,
             'use_caption_mode': self.use_caption_mode,
             'custom_tessdata_path': self.custom_tessdata_path,
@@ -309,13 +326,25 @@ class Settings:
             **self.capture_config.to_dict()
         }
     
-    def from_dict(self, settings_dict: Dict[str, Any]) -> None:
+    def from_dict(self, settings_dict: dict[str, Any]) -> None:
         """
         Load settings from dictionary.
         
         Args:
             settings_dict: Dictionary with settings values
         """
+        # Validate before altering the current profile.
+        capture = CaptureConfig()
+        capture.from_dict(settings_dict)
+        capture.on_interval_change = self.capture_config.on_interval_change
+
+        transparency = settings_dict.get("capture_transparency", DEFAULT_CAPTURE_TRANSPARENCY)
+        if isinstance(transparency, bool) or transparency not in CAPTURE_TRANSPARENCY_LEVELS:
+            self.logger.warning("Invalid capture transparency. Using the default.")
+            transparency = DEFAULT_CAPTURE_TRANSPARENCY
+        self.capture_transparency = int(transparency)
+        self.reveal_on_hover = settings_dict.get('reveal_on_hover') is True
+
         # Load basic settings
         self.language = settings_dict.get('language', self.language)
         self.debug_enabled = settings_dict.get('debug_enabled', self.debug_enabled)
@@ -337,7 +366,7 @@ class Settings:
             self.logger.info(f"Loaded monitor config: {self.monitors}")
         
         # Load capture configuration
-        self.capture_config.from_dict(settings_dict)
+        self.capture_config = capture
     
     def apply_debug_mode(self) -> None:
         """Apply debug mode settings to the application."""

@@ -1,16 +1,13 @@
-CaptiOCR macOS 0.17.11
+CaptiOCR macOS 0.24.2
 
-- Keep macOS capture explicitly limited to the primary display, with native
-  display geometry and Retina scaling. Additional displays are not supported.
-- Preserve native Retina image resolution for OCR.
-- Pace every capture iteration, including empty frames and UI artifacts.
-- Report screenshot/OCR failures instead of treating them as empty captions.
-- Bound screenshot and OCR execution and keep Stop/Close responsive while the
-  capture worker finishes. Prevent overlapping capture sessions.
-- Check the macOS release channel rather than advertising Windows updates.
-- Add opt-in synthetic image, OCR, and processed-transcript diagnostics.
-- Validate bundled OCR in CI and explicitly chain publishing to the public
-  macos branch. Keep macOS releases separate from Windows releases.
-
-Tesseract remains the OCR engine. No ScreenCaptureKit migration or dual-monitor
-support is included. Screen Recording permission is required for screen capture.
+- New compact interface with live preview, active timer and OCR confidence.
+- Pause and resume in one file. Redraw the selection or drag the outline
+  without saving a stale frame. Locate highlights the controls for 2.4 seconds.
+- Adjust transparency during capture and optionally reveal the toolbar on
+  hover. Save the choice per profile.
+- Reconstruct progressive captions and corrections, recognize recurring
+  speaker headings and mark possibly clipped lines with [?]. Verify against RAW.
+- Optionally skip OCR on unchanged pixels. Reprocess RAW with recorded or
+  current settings without overwriting files. Compare transcripts locally.
+- Preserve native Retina capture, Screen Recording permission checks and
+  in-app Ctrl+Q. Secondary display support is experimental.

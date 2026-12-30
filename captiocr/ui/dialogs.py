@@ -2,14 +2,14 @@
 Dialog windows for various settings and configurations.
 """
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import messagebox, ttk
 
-from .base_window import BaseWindow
-from .dialog_base import DialogBase
+from ..config.constants import TESSDATA_DIR
 from ..config.settings import Settings
 from ..models.capture_config import CaptureConfig
 from ..utils.language_manager import LanguageManager
-from ..config.constants import TESSDATA_DIR
+from .base_window import BaseWindow
+from .dialog_base import DialogBase
 
 
 class SettingsDialog(DialogBase):
@@ -114,10 +114,10 @@ class SettingsDialog(DialogBase):
                     f"Failed to load profile '{profile['name']}'.\n"
                     f"The profile file may be corrupted or missing."
                 )
-        except Exception as e:
+        except (OSError, ValueError, KeyError, tk.TclError) as e:
             messagebox.showerror(
                 "Load Error", 
-                f"Error loading profile '{profile['name']}':\n{str(e)}"
+                f"Error loading profile '{profile['name']}':\n{e!s}"
             )
 
 
@@ -183,8 +183,8 @@ class LanguageDownloadDialog(BaseWindow):
             try:
                 if self._window_exists():
                     self.window.after(0, callback)
-            except Exception:
-                pass
+            except (tk.TclError, RuntimeError) as exc:
+                self.logger.debug("Download window is unavailable: %s", exc)
 
         def progress_callback(message: str):
             _safe_after(lambda: self.status_label.config(text=message))
@@ -203,7 +203,7 @@ class LanguageDownloadDialog(BaseWindow):
                 _safe_after(lambda: self._on_download_complete(success, lang_code))
 
             except Exception as e:
-                # Schedule error handling on main thread
+                self.logger.exception("Language download worker failed")
                 err_msg = str(e)
                 _safe_after(lambda: self._on_download_error(err_msg, lang_code))
 
@@ -235,8 +235,8 @@ class LanguageDownloadDialog(BaseWindow):
             if self.window and self._window_exists():
                 self.window.grab_release()
                 self.window.destroy()
-        except Exception:
-            pass
+        except (tk.TclError, RuntimeError) as exc:
+            self.logger.debug("Cannot close download window: %s", exc)
     
 
 class IntervalConfigDialog(DialogBase):
@@ -244,7 +244,7 @@ class IntervalConfigDialog(DialogBase):
     
     def __init__(self, parent: tk.Tk, capture_config: CaptureConfig):
         """Initialize interval configuration dialog."""
-        super().__init__(parent, "Configure Capture Interval", 400, 300)
+        super().__init__(parent, "Configure Capture Interval", 440, 385)
         self.capture_config = capture_config
     
     def show(self) -> None:
@@ -298,23 +298,20 @@ class IntervalConfigDialog(DialogBase):
             width=8
         ).pack(side=tk.RIGHT)
         
-        # Info
-        ttk.Label(
-            frame,
-            text=(
-                "Recall-first: lower intervals capture more text.\n"
-                "Recommended: Min 3.0s, Max 4.0s for best coverage.\n"
-                "Higher values save resources but may miss brief speech."
-            ),
-            font=("Arial", 9),
-            foreground="gray",
-            justify=tk.CENTER
-        ).pack(pady=15)
-        
+        self.visual_var = tk.BooleanVar(value=self.capture_config.visual_polling)
+        ttk.Checkbutton(frame, text="Check pixels before OCR (experimental)",
+                        variable=self.visual_var).pack(anchor="w", pady=6)
+        ttk.Label(frame, text="Visual checks use the minimum interval. Identical images\n"
+                              "skip OCR until the maximum interval. Shorter intervals\n"
+                              "can capture more brief captions.", justify=tk.LEFT).pack(anchor="w", pady=6)
+
         # Buttons using base class
         btn_frame = self.create_button_frame(frame)
         self.add_ok_cancel_buttons(btn_frame, ok_callback=self._on_save)
-    
+        self.dialog.update_idletasks()
+        self.dialog.geometry("")
+        return self.show_and_wait()
+
     def _on_save(self) -> None:
         """Handle save button click."""
         try:
@@ -328,9 +325,12 @@ class IntervalConfigDialog(DialogBase):
                 messagebox.showerror("Invalid Values", "Minimum interval must be less than maximum interval")
                 return
             
-            # Update configuration
+            if not 1 <= new_sensitivity <= 5:
+                raise ValueError("Sensitivity must be between 1 and 5.")
             self.capture_config.set_intervals(new_min, new_max)
             self.capture_config.set_max_similar_captures(new_sensitivity)
+            self.capture_config.visual_polling = self.visual_var.get()
+            self.result = True
             
             # Show confirmation
             messagebox.showinfo(
@@ -343,7 +343,7 @@ class IntervalConfigDialog(DialogBase):
             
         except ValueError as e:
             messagebox.showerror("Invalid Values", f"Please enter valid numbers: {e}")
-        except Exception as e:
+        except (tk.TclError, OverflowError) as e:
             messagebox.showerror("Error", f"Failed to save settings: {e}")
 
 
@@ -370,16 +370,15 @@ class PostProcessConfigDialog(DialogBase):
         # --- Emit Score Threshold ---
         row1 = ttk.Frame(frame)
         row1.pack(fill=tk.X, pady=6)
-        ttk.Label(row1, text="Emit Score Threshold:", width=22, anchor='w').pack(side=tk.LEFT)
-        self.emit_score_var = tk.IntVar(
-            value=int(self.capture_config.post_process_emit_score_threshold * 10))
-        ttk.Spinbox(row1, from_=5, to=50, increment=5,
-                    textvariable=self.emit_score_var, width=10).pack(side=tk.LEFT, padx=5)
-        ttk.Label(row1, text="× 0.1 (e.g. 20 = 2.0)", font=("Arial", 8),
+        ttk.Label(row1, text="Noise threshold:", width=22, anchor="w").pack(side=tk.LEFT)
+        self.emit_score_var = tk.IntVar(value=round(self.capture_config.post_process_emit_score_threshold * 10))
+        ttk.Spinbox(row1, from_=5, to=50, increment=5, textvariable=self.emit_score_var,
+                    width=10).pack(side=tk.LEFT, padx=5)
+        ttk.Label(row1, text="× 0.1 (20 = 2.0)", font=("Arial", 8),
                   foreground="gray").pack(side=tk.LEFT, padx=5)
         ttk.Label(
             frame,
-            text="   Minimum novelty score to emit a frame. Lower = keep more, Higher = stricter.",
+            text="   Only affects isolated border noise. Words are always retained.",
             font=("Arial", 8), foreground="#555", justify=tk.LEFT
         ).pack(anchor='w', pady=(0, 6))
 
@@ -418,16 +417,16 @@ class PostProcessConfigDialog(DialogBase):
         # --- Min Sentence Words ---
         row4 = ttk.Frame(frame)
         row4.pack(fill=tk.X, pady=6)
-        ttk.Label(row4, text="Min Sentence Words:", width=22, anchor='w').pack(side=tk.LEFT)
+        ttk.Label(row4, text="Overlap words:", width=22, anchor='w').pack(side=tk.LEFT)
         self.min_words_var = tk.IntVar(
             value=self.capture_config.post_process_min_sentence_words)
         ttk.Spinbox(row4, from_=1, to=5, increment=1,
                     textvariable=self.min_words_var, width=10).pack(side=tk.LEFT, padx=5)
-        ttk.Label(row4, text="words minimum", font=("Arial", 8),
+        ttk.Label(row4, text="minimum overlap", font=("Arial", 8),
                   foreground="gray").pack(side=tk.LEFT, padx=5)
         ttk.Label(
             frame,
-            text="   Lower = keeps short replies (Sure, Yes). Higher = cleaner output.",
+            text="   Longer matches reduce accidental merges. Short replies are preserved.",
             font=("Arial", 8), foreground="#555", justify=tk.LEFT
         ).pack(anchor='w', pady=(0, 6))
 
@@ -452,9 +451,9 @@ class PostProcessConfigDialog(DialogBase):
         """Reset all values to defaults."""
         from ..config.constants import (
             POST_PROCESS_EMIT_SCORE_THRESHOLD,
-            POST_PROCESS_FREQ_WINDOW_SIZE,
             POST_PROCESS_FRAME_CONSENSUS_WINDOW,
-            POST_PROCESS_MIN_SENTENCE_WORDS
+            POST_PROCESS_FREQ_WINDOW_SIZE,
+            POST_PROCESS_MIN_SENTENCE_WORDS,
         )
         self.emit_score_var.set(int(POST_PROCESS_EMIT_SCORE_THRESHOLD * 10))
         self.freq_window_var.set(POST_PROCESS_FREQ_WINDOW_SIZE)
@@ -491,7 +490,7 @@ class PostProcessConfigDialog(DialogBase):
                 return
             if not (1 <= new_min_words <= 5):
                 messagebox.showerror("Invalid Value",
-                                     "Min Sentence Words must be between 1 and 5.")
+                                     "Overlap words must be between 1 and 5.")
                 return
 
             # Apply to config
@@ -518,7 +517,7 @@ class PostProcessConfigDialog(DialogBase):
                 f"Emit Score Threshold: {new_emit_score:.1f}\n"
                 f"Frequency Window: {new_freq_window} frames\n"
                 f"Frame Voting Window: {new_frame_window}\n"
-                f"Min Sentence Words: {new_min_words}\n\n"
+                f"Overlap words: {new_min_words}\n\n"
                 f"{save_msg}"
             )
 
@@ -526,5 +525,5 @@ class PostProcessConfigDialog(DialogBase):
 
         except ValueError as e:
             messagebox.showerror("Invalid Values", f"Please enter valid numbers: {e}")
-        except Exception as e:
+        except (tk.TclError, OverflowError) as e:
             messagebox.showerror("Error", f"Failed to save settings: {e}")

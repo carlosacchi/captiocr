@@ -38,9 +38,8 @@ else:
     TESSDATA_PREFIX = '/usr/share/tessdata'
 
 # Window Configuration
-MAIN_WINDOW_WIDTH = 250
-MAIN_WINDOW_HEIGHT = 400
-MAIN_WINDOW_ALPHA = 1.0  # Fully opaque
+MAIN_WINDOW_WIDTH = 352
+MAIN_WINDOW_HEIGHT = 420
 
 # Capture Configuration
 DEFAULT_MIN_CAPTURE_INTERVAL = 3.0  # seconds
@@ -69,10 +68,8 @@ POST_PROCESS_MIN_LENGTH_RATIO = 0.60
 POST_PROCESS_MIN_NEW_WORDS = 3
 
 # UI Configuration
-CAPTURE_WINDOW_ALPHA = 0.3  # Semi-transparent - control frame visible, capture area distinguishable
-CAPTURE_OVERLAY_ALPHA_MACOS = 0.3  # macOS: opacity of the control bar and border (capture area itself stays fully clear via per-pixel transparency)
-CAPTURE_WINDOW_COLOR = 'yellow'  # Using white for transparent effect
-CONTROL_FRAME_HEIGHT = 40  # pixels - increased to avoid overlap with capture area
+CAPTURE_TRANSPARENCY_LEVELS = (0, 25, 50, 75, 90)
+DEFAULT_CAPTURE_TRANSPARENCY = 90
 SELECTION_WINDOW_ALPHA = 0.3
 SELECTION_WINDOW_COLOR = 'black'
 

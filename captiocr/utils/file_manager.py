@@ -1,16 +1,24 @@
 """
 File and directory management utilities.
 """
+from __future__ import annotations
+
+import logging
 import os
 import platform
 import subprocess
+import sys
 from pathlib import Path
-from typing import Optional, List
-import logging
 
 from ..config.constants import (
-    CAPTURES_DIR, CONFIG_DIR, LOGS_DIR, RESOURCES_DIR, TESSDATA_DIR,
-    CAPTURE_FILE_PREFIX, PROCESSED_FILE_SUFFIX
+    APP_PATH,
+    CAPTURE_FILE_PREFIX,
+    CAPTURES_DIR,
+    CONFIG_DIR,
+    LOGS_DIR,
+    PROCESSED_FILE_SUFFIX,
+    RESOURCES_DIR,
+    TESSDATA_DIR,
 )
 
 
@@ -35,7 +43,6 @@ class FileManager:
             CAPTURES_DIR,
             CONFIG_DIR,
             LOGS_DIR,
-            RESOURCES_DIR,
             TESSDATA_DIR
         ]
         
@@ -43,7 +50,7 @@ class FileManager:
             try:
                 directory.mkdir(parents=True, exist_ok=True)
                 self.logger.debug(f"Ensured directory exists: {directory}")
-            except Exception as e:
+            except OSError as e:
                 self.logger.error(f"Failed to create directory {directory}: {e}")
     
     @staticmethod
@@ -70,7 +77,7 @@ class FileManager:
             subprocess.Popen(["xdg-open", str(directory)])
     
     @staticmethod
-    def get_capture_files(processed_only: bool = False) -> List[Path]:
+    def get_capture_files(processed_only: bool = False) -> list[Path]:
         """
         Get list of capture files.
         
@@ -99,7 +106,7 @@ class FileManager:
         return sorted(files, reverse=True)
     
     @staticmethod
-    def get_latest_capture_file() -> Optional[Path]:
+    def get_latest_capture_file() -> Path | None:
         """
         Get the most recent capture file.
         
@@ -110,7 +117,7 @@ class FileManager:
         return files[0] if files else None
     
     @staticmethod
-    def create_capture_filename(timestamp: str, custom_name: Optional[str] = None, 
+    def create_capture_filename(timestamp: str, custom_name: str | None = None,
                                 processed: bool = False) -> str:
         """
         Create a standardized capture filename.
@@ -135,17 +142,14 @@ class FileManager:
     
     @staticmethod
     def get_resource_path(filename: str) -> Path:
-        """
-        Get path to a resource file.
-        
-        Args:
-            filename: Resource filename
-            
-        Returns:
-            Full path to resource
-        """
-        return RESOURCES_DIR / filename
-    
+        """Prefer bundled assets, then support source checkouts and installed resources."""
+        bundle = getattr(sys, "_MEIPASS", None)
+        if bundle:
+            candidate = Path(bundle) / "resources" / filename
+        else:
+            candidate = APP_PATH / filename
+        return candidate if candidate.is_file() else RESOURCES_DIR / filename
+
     @staticmethod
     def clean_old_logs(keep_recent: int = 10) -> None:
         """
@@ -170,7 +174,7 @@ class FileManager:
                 logging.getLogger('CaptiOCR.FileManager').info(
                     f"Deleted old log file: {log_file.name}"
                 )
-            except Exception as e:
+            except OSError as e:
                 logging.getLogger('CaptiOCR.FileManager').error(
                     f"Failed to delete log file {log_file}: {e}"
                 )

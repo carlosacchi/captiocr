@@ -1,26 +1,29 @@
 """
 Data models for capture configuration.
 """
-from dataclasses import dataclass, field
-from typing import Optional, Callable
+from __future__ import annotations
+
 import logging
+import math
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from ..config.constants import (
-    DEFAULT_MIN_CAPTURE_INTERVAL,
-    DEFAULT_MAX_CAPTURE_INTERVAL,
-    MAX_SIMILAR_CAPTURES,
-    DEFAULT_MIN_DELTA_WORDS,
-    DEFAULT_RECENT_TEXTS_WINDOW_SIZE,
     DEFAULT_DELTA_BUFFER_THRESHOLD,
     DEFAULT_INCREMENTAL_THRESHOLD,
-    POST_PROCESS_EMIT_SCORE_THRESHOLD,
-    POST_PROCESS_FREQ_WINDOW_SIZE,
-    POST_PROCESS_FRAME_CONSENSUS_WINDOW,
-    POST_PROCESS_MIN_SENTENCE_WORDS,
+    DEFAULT_MAX_CAPTURE_INTERVAL,
+    DEFAULT_MIN_CAPTURE_INTERVAL,
+    DEFAULT_MIN_DELTA_WORDS,
+    DEFAULT_RECENT_TEXTS_WINDOW_SIZE,
+    MAX_SIMILAR_CAPTURES,
     POST_PROCESS_DEDUP_ENTER_THRESHOLD,
     POST_PROCESS_DEDUP_EXIT_THRESHOLD,
+    POST_PROCESS_EMIT_SCORE_THRESHOLD,
+    POST_PROCESS_FRAME_CONSENSUS_WINDOW,
+    POST_PROCESS_FREQ_WINDOW_SIZE,
     POST_PROCESS_MIN_LENGTH_RATIO,
     POST_PROCESS_MIN_NEW_WORDS,
+    POST_PROCESS_MIN_SENTENCE_WORDS,
 )
 
 
@@ -32,6 +35,8 @@ class CaptureConfig:
     max_capture_interval: float = DEFAULT_MAX_CAPTURE_INTERVAL
     current_interval: float = DEFAULT_MIN_CAPTURE_INTERVAL
     max_similar_captures: int = MAX_SIMILAR_CAPTURES
+
+    visual_polling: bool = False
 
     # Delta extraction sensitivity parameters
     min_delta_words: int = DEFAULT_MIN_DELTA_WORDS
@@ -51,7 +56,7 @@ class CaptureConfig:
     post_process_min_new_words: int = POST_PROCESS_MIN_NEW_WORDS
 
     # Callbacks
-    on_interval_change: Optional[Callable[[float], None]] = field(default=None, repr=False)
+    on_interval_change: Callable[[float], None] | None = field(default=None, repr=False)
 
     # Logger
     _logger: logging.Logger = field(default_factory=lambda: logging.getLogger('CaptiOCR.CaptureConfig'), repr=False)
@@ -62,6 +67,8 @@ class CaptureConfig:
     
     def _validate_intervals(self) -> None:
         """Validate interval values."""
+        if not all(math.isfinite(x) for x in (self.min_capture_interval, self.max_capture_interval)):
+            raise ValueError("Intervals must be finite")
         if self.min_capture_interval >= self.max_capture_interval:
             raise ValueError("Minimum interval must be smaller than maximum interval")
         if self.min_capture_interval < 0.5:
@@ -191,8 +198,8 @@ class CaptureConfig:
         if callable(self.on_interval_change):
             try:
                 self.on_interval_change(self.current_interval)
-            except Exception as e:
-                self._logger.error(f"Error in interval change callback: {e}")
+            except Exception:
+                self._logger.exception("Interval change callback failed")
     
     def to_dict(self) -> dict:
         """
@@ -202,6 +209,7 @@ class CaptureConfig:
             Dictionary representation
         """
         return {
+            'visual_polling': self.visual_polling,
             'min_capture_interval': self.min_capture_interval,
             'max_capture_interval': self.max_capture_interval,
             'max_similar_captures': self.max_similar_captures,
@@ -222,6 +230,7 @@ class CaptureConfig:
         Args:
             config_dict: Dictionary with configuration values
         """
+        self.visual_polling = config_dict.get("visual_polling") is True
         if 'min_capture_interval' in config_dict and 'max_capture_interval' in config_dict:
             self.set_intervals(
                 config_dict['min_capture_interval'],

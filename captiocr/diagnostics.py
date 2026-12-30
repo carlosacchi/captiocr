@@ -80,13 +80,14 @@ def main() -> int:
                 root.update()
                 x, y = label.winfo_rootx(), label.winfo_rooty()
                 # Stay well inside the known test window, excluding borders and desktop.
-                capture.set_capture_area((x + 8, y + 8, x + label.winfo_width() - 8, y + label.winfo_height() - 8))
+                area = (x + 8, y + 8, x + label.winfo_width() - 8, y + label.winfo_height() - 8)
+                capture.set_capture_area(area)
                 if overlay is None:
-                    overlay = CaptureWindow(root, capture.capture_area, 1.0)
+                    overlay = CaptureWindow(root, area, capture.monitor_manager, transparency=0)
                     overlay.show()
                 root.update()
                 time.sleep(0.3)
-                image = capture._grab_macos()
+                image = capture._grab(area)
             else:
                 image = expected
             image.save(output / f"{index}-acquired.png")

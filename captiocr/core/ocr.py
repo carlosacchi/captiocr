@@ -1,27 +1,32 @@
 """
 OCR processing module using Tesseract.
 """
-import os
-import sys
-import shutil
-import urllib.parse
-from pathlib import Path
-from typing import Optional
+from __future__ import annotations
+
 import logging
+import os
+import shutil
 import subprocess
+import sys
+import urllib.parse
+from http.client import HTTPException
+from pathlib import Path
 
 try:
     import pytesseract
     from PIL import Image
 except ImportError as e:
-    logging.error(f"Required package not found: {e}")
+    logging.getLogger(__name__).error(f"Required package not found: {e}")
     raise
 
 from ..config.constants import (
-    TESSERACT_CMD, TESSDATA_PREFIX,
-    OCR_CONFIG_CAPTION_MODE, OCR_CONFIG_GENERAL,
-    TESSERACT_INSTALLER_URL, TESSERACT_INSTALLER_TRUSTED_HOSTS,
+    OCR_CONFIG_CAPTION_MODE,
+    OCR_CONFIG_GENERAL,
+    TESSDATA_PREFIX,
+    TESSERACT_CMD,
     TESSERACT_INSTALLER_MIN_SIZE_BYTES,
+    TESSERACT_INSTALLER_TRUSTED_HOSTS,
+    TESSERACT_INSTALLER_URL,
     TESSERACT_PATH_CACHE,
 )
 
@@ -48,11 +53,12 @@ class OCRProcessor:
         """Initialize OCR processor."""
         self.logger = logging.getLogger('CaptiOCR.OCRProcessor')
         self.tesseract_initialized = False
-        self.resolved_cmd: Optional[str] = None
-        self.resolved_tessdata: Optional[str] = None
+        self.last_confidence: float | None = None
+        self.resolved_cmd: str | None = None
+        self.resolved_tessdata: str | None = None
         self.initialize_tesseract()
 
-    def _derive_tessdata_dir(self, cmd_path: str) -> Optional[str]:
+    def _derive_tessdata_dir(self, cmd_path: str) -> str | None:
         """
         Derive the tessdata directory from a tesseract executable path.
 
@@ -65,7 +71,7 @@ class OCRProcessor:
                 return str(candidate)
         return None
     
-    def _resolve_tesseract_cmd(self) -> Optional[str]:
+    def _resolve_tesseract_cmd(self) -> str | None:
         """
         Resolve the Tesseract executable path by searching multiple locations.
 
@@ -97,7 +103,7 @@ class OCRProcessor:
                 if cached and os.path.exists(cached):
                     self.logger.debug(f"Tesseract found via cache: {cached}")
                     return cached
-        except Exception as e:
+        except (OSError, UnicodeError) as e:
             self.logger.debug(f"Cache read failed: {e}")
 
         # 2. Default constant path
@@ -140,7 +146,7 @@ class OCRProcessor:
                                     return candidate
                         except (FileNotFoundError, OSError):
                             continue
-            except Exception as e:
+            except (ImportError, OSError, TypeError) as e:
                 self.logger.debug(f"Registry search failed: {e}")
 
         # 6. Glob search under %LOCALAPPDATA%\Programs\ — finds any subfolder name
@@ -194,18 +200,18 @@ class OCRProcessor:
                 try:
                     TESSERACT_PATH_CACHE.parent.mkdir(parents=True, exist_ok=True)
                     TESSERACT_PATH_CACHE.write_text(cmd, encoding='utf-8')
-                except Exception as e:
+                except (OSError, UnicodeError) as e:
                     self.logger.debug(f"Could not write Tesseract path cache: {e}")
                 return True
             else:
                 self.logger.error("Failed to verify Tesseract installation")
                 return False
 
-        except Exception as e:
+        except (OSError, ValueError, RuntimeError) as e:
             self.logger.error(f"Error initializing Tesseract: {e}")
             return False
     
-    def get_tesseract_version(self) -> Optional[str]:
+    def get_tesseract_version(self) -> str | None:
         """
         Get Tesseract version information.
         
@@ -232,7 +238,7 @@ class OCRProcessor:
                 return result.stdout.strip().split('\n')[0]
             return None
             
-        except Exception as e:
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             self.logger.error(f"Error getting Tesseract version: {e}")
             return None
     
@@ -283,7 +289,7 @@ class OCRProcessor:
             self.logger.debug(f"Language {lang_code} not found in either location")
             return False
             
-        except Exception as e:
+        except OSError as e:
             self.logger.error(f"Error checking language availability: {e}")
             return False
     
@@ -334,6 +340,26 @@ class OCRProcessor:
         else:
             return OCR_CONFIG_GENERAL
     
+    @staticmethod
+    def _read_words(tsv: str):
+        """Read Tesseract word rows verbatim, including low-confidence words."""
+        words, scores = [], []
+        lines = tsv.splitlines()
+        if not lines or not lines[0].endswith("conf\ttext"):
+            raise ValueError("Unexpected OCR data format")
+        for line in lines[1:]:
+            fields = line.split("\t", 11)
+            if fields[0] != "5":
+                continue
+            if len(fields) != 12:
+                raise ValueError("Incomplete word row")
+            if fields[11].strip():
+                words.append(fields[11])
+                score = float(fields[10])
+                if 0 <= score <= 100:
+                    scores.append(score)
+        return " ".join(words), sum(scores) / len(scores) if scores else None
+
     def process_image(self, image: Image.Image, lang_code: str = "eng", 
                       caption_mode: bool = False) -> str:
         """
@@ -366,22 +392,20 @@ class OCRProcessor:
             config = self.get_ocr_config(caption_mode)
             self.logger.debug(f"Using OCR config: '{config}' for caption_mode={caption_mode}")
             
-            # Perform OCR
-            text = pytesseract.image_to_string(
-                image,
-                lang=lang_code,
-                config=config,
-                timeout=10,
-            ).strip()
-            
-            return text
-            
+            self.last_confidence = None
+            try:
+                data = pytesseract.image_to_data(image, lang=lang_code, config=config, timeout=10)
+                text, self.last_confidence = self._read_words(data)
+                return text
+            except (ValueError, FileNotFoundError, pytesseract.TesseractError) as exc:
+                self.logger.warning("OCR confidence unavailable (%s)", type(exc).__name__)
+                return pytesseract.image_to_string(image, lang=lang_code, config=config, timeout=10).strip()
+
         except (pytesseract.TesseractError, RuntimeError, OSError) as e:
-            self.logger.error(f"Error processing image: {e}")
-            raise RuntimeError(f"OCR failed: {e}") from e
+            raise RuntimeError("OCR failed or timed out") from e
     
     def optimize_image_for_ocr(self, image: Image.Image, 
-                               max_dimension: Optional[int] = None) -> Image.Image:
+                               max_dimension: int | None = None) -> Image.Image:
         """
         Optimize image for better OCR results.
         
@@ -423,7 +447,7 @@ class OCRProcessor:
             
             return image
             
-        except Exception as e:
+        except (OSError, ValueError, OverflowError) as e:
             self.logger.error(f"Error optimizing image: {e}")
             return image
     
@@ -460,7 +484,7 @@ class OCRProcessor:
             try:
                 TESSERACT_PATH_CACHE.parent.mkdir(parents=True, exist_ok=True)
                 TESSERACT_PATH_CACHE.write_text(cmd_path, encoding='utf-8')
-            except Exception as e:
+            except (OSError, UnicodeError) as e:
                 self.logger.debug(f"Could not write Tesseract path cache: {e}")
             return True
 
@@ -500,6 +524,7 @@ class OCRProcessor:
                     '--accept-source-agreements',
                 ],
                 capture_output=True,
+                check=False,
                 text=True,
                 timeout=300,
                 startupinfo=startupinfo,
@@ -511,7 +536,7 @@ class OCRProcessor:
                 f"winget install failed (rc={result.returncode}): {result.stderr.strip()}"
             )
             return False
-        except Exception as e:
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             self.logger.error(f"winget install error: {e}")
             return False
 
@@ -564,10 +589,10 @@ class OCRProcessor:
             True if installation succeeded, False otherwise.
         """
         try:
-            import tempfile
-            import urllib.request
             import hashlib
+            import tempfile
             import time
+            import urllib.request
 
             installer_url = TESSERACT_INSTALLER_URL
             if not _is_trusted_installer_url(installer_url):
@@ -599,7 +624,7 @@ class OCRProcessor:
                         installer_data = response.read()
                         with open(installer_path, 'wb') as f:
                             f.write(installer_data)
-                except Exception as e:
+                except (HTTPException, OSError, ValueError) as e:
                     self.logger.error(f"Download failed: {e}")
                     return False
 
@@ -638,7 +663,7 @@ class OCRProcessor:
                 self.logger.error("Tesseract installation timed out")
                 return False
 
-        except Exception as e:
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             self.logger.error(f"Installer download/run error: {e}")
             return False
 
@@ -659,7 +684,7 @@ class OCRProcessor:
 
         try:
             import time
-            from tkinter import messagebox
+            from tkinter import TclError, messagebox
 
             self.logger.info("Starting Tesseract installation...")
 
@@ -701,6 +726,9 @@ class OCRProcessor:
             self.logger.info("winget unavailable or failed — trying direct download")
             return self._try_installer_download()
 
-        except Exception as e:
+        except ImportError as e:
+            self.logger.error("Installer dialog unavailable: %s", e)
+            return False
+        except (OSError, RuntimeError, TclError) as e:
             self.logger.error(f"Error installing Tesseract: {e}")
             return False

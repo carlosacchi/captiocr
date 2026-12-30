@@ -1,44 +1,58 @@
 """
 Main application window.
 """
-import sys
-import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog, filedialog
+from __future__ import annotations
+
 import re
+import sys
 import threading
+import time
+import tkinter as tk
 import webbrowser
 from datetime import datetime
-from typing import Optional
+from queue import Empty, SimpleQueue
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
-# Global hotkey support is optional: on macOS the 'keyboard' module requires
-# root privileges, so it is skipped there and the app falls back to an
-# in-app Tk binding for Ctrl+Q.
-keyboard = None
-if sys.platform != 'darwin':
-    try:
-        import keyboard
-    except Exception:
-        keyboard = None
+from PIL import Image, ImageTk
 
-from .selection_window import SelectionWindow
-from .capture_window import CaptureWindow
-from .widgets import ColorButton
-from .dialogs import (SettingsDialog, LanguageDownloadDialog, IntervalConfigDialog,
-                      PostProcessConfigDialog)
-from ..core.ocr import OCRProcessor
-from ..core.capture import ScreenCapture
-from ..core.text_processor import TextProcessor
-from ..config.settings import Settings
+from captiocr.config.app_info import app_info
+
 from ..config.constants import (
-    APP_NAME, APP_VERSION, MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT,
-    MAIN_WINDOW_ALPHA, SUPPORTED_LANGUAGES, MONITOR_REFRESH_ON_START,
-    GITHUB_RELEASES_URL
+    APP_NAME,
+    APP_VERSION,
+    CAPTURE_TRANSPARENCY_LEVELS,
+    DEFAULT_CAPTURE_TRANSPARENCY,
+    GITHUB_RELEASES_URL,
+    MAIN_WINDOW_HEIGHT,
+    MAIN_WINDOW_WIDTH,
+    SUPPORTED_LANGUAGES,
 )
+from ..config.settings import Settings
+from ..core.capture import ScreenCapture
+from ..core.ocr import OCRProcessor
+from ..core.text_processor import TextProcessor
+from ..core.transcript import reprocess
 from ..utils.file_manager import FileManager
 from ..utils.language_manager import LanguageManager
 from ..utils.logger import get_logger
 from ..utils.monitor_manager import MonitorManager
-from captiocr.config.app_info import app_info
+from .capture_window import CaptureWindow
+from .dialogs import (
+    IntervalConfigDialog,
+    LanguageDownloadDialog,
+    PostProcessConfigDialog,
+    SettingsDialog,
+)
+from .selection_window import SelectionWindow
+from .widgets import ColorButton
+
+keyboard = None
+if sys.platform == "win32":
+    try:
+        import keyboard
+    except ImportError:
+        pass
+
 
 class MainWindow:
     """Main application window."""
@@ -51,9 +65,10 @@ class MainWindow:
         self.root = tk.Tk()
         self.root.title(app_info.app_name)
 
-        # Initialize components
-        self._init_components()
+        # The capture callback needs the UI queue before components are created.
         self._init_variables()
+        self._init_components()
+        self._set_window_icon()
         self._init_ui()
         self._load_settings()
         
@@ -62,24 +77,22 @@ class MainWindow:
         
         # Bind close event
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+        if sys.platform == "darwin":
+            self.root.createcommand("tk::mac::Quit", self.on_closing)
+            self.root.after(100, self._activate_macos)
         
         self.logger.info("Main window initialized")
 
-        hotkey_registered = False
+        self._hotkey = None
         if keyboard is not None:
             try:
-                # Global hotkey: works even when the Tk app is not focused.
-                # keyboard callbacks run on a background thread, so marshal to the
-                # Tk main thread via root.after to avoid race conditions.
-                keyboard.add_hotkey('ctrl+q', lambda: self.root.after(0, self._on_ctrl_q_toggle))
-                self.logger.info("Registered global Ctrl+Q via keyboard.add_hotkey")
-                hotkey_registered = True
-            except Exception as e:
-                self.logger.error(f"Could not register global hotkey: {e}")
-        if not hotkey_registered:
-            # In-app fallback: Ctrl+Q works while any CaptiOCR window has focus
-            self.root.bind_all('<Control-q>', lambda _e: self._on_ctrl_q_toggle())
-            self.logger.info("Using in-app Ctrl+Q binding (global hotkey unavailable)")
+                # The global shortcut runs on a worker thread.
+                self._hotkey = keyboard.add_hotkey("ctrl+q", lambda: self.root.after(0, self._on_ctrl_q_toggle))
+            except Exception:
+                self.logger.exception("Could not register global Ctrl+Q")
+        if self._hotkey is None:
+            self.logger.warning("Ctrl+Q is available only while CaptiOCR has focus")
+            self.root.bind_all("<Control-q>", self._on_ctrl_q_toggle)
 
         # Schedule Tesseract check on startup (before update check)
         self.root.after(500, self._check_tesseract_on_startup)
@@ -308,16 +321,8 @@ class MainWindow:
             webbrowser.open(release_url or GITHUB_RELEASES_URL)
 
     def _on_ctrl_q_toggle(self, event=None):
-        """Toggle capture: if idle, start selection→capture; if capturing, stop."""
-        if not self.is_capturing:
-            self._start_capture()
-        else:
-            # Invoke the CaptureWindow’s own stop-button logic,
-            # which withdraws the overlay immediately before cleanup
-            cw = getattr(self, 'capture_window', None)
-            if cw and cw._window_exists():
-                cw._on_stop_clicked()
-    
+        self._toggle_capture()
+
     def _init_variables(self) -> None:
         """Initialize UI variables."""
         # UI variables
@@ -325,14 +330,21 @@ class MainWindow:
         self.status_var = tk.StringVar(value="Ready")
         self.interval_status_var = tk.StringVar(value="Interval: --")
         self.debug_enabled = tk.BooleanVar(value=False)
+        self.transparency_var = tk.IntVar(value=DEFAULT_CAPTURE_TRANSPARENCY)
+        self.reveal_on_hover = tk.BooleanVar(value=False)
         self.use_caption_mode = tk.BooleanVar(value=True)  # Internal: True = Caption Mode
         self.use_document_mode = tk.BooleanVar(value=False)  # UI: False = Caption Mode default
         
         # State variables
         self.is_capturing = False
-        self._stopping_capture = False
-        self.capture_area: Optional[tuple] = None
-        self._last_scale_factor: Optional[float] = None
+        self._stopping = False
+        self._poll_id = None
+        self._resume_id = None
+        self._paused = False
+        self._shutting_down = False
+        self._updates = SimpleQueue()
+        self.capture_area: tuple | None = None
+        self._last_scale_factor: float | None = None
     
     def _init_components(self) -> None:
         """Initialize application components."""
@@ -355,10 +367,8 @@ class MainWindow:
         )
         
         # Set callbacks
-        self.screen_capture.on_text_captured = self._on_text_captured
-        self.screen_capture.on_status_update = self._on_status_update
-        self.capture_config.on_interval_change = self._on_interval_change
-        
+        self.screen_capture.on_text_captured = self._updates.put
+
         # Managers
         self.file_manager = FileManager()
         self.language_manager = LanguageManager()
@@ -368,41 +378,27 @@ class MainWindow:
         self.screen_capture.monitor_manager = self.monitor_manager
         
         # Windows
-        self.selection_window: Optional[SelectionWindow] = None
-        self.capture_window: Optional[CaptureWindow] = None
+        self.selection_window: SelectionWindow | None = None
+        self.capture_window: CaptureWindow | None = None
     
     
     def _init_ui(self) -> None:
         """Initialize user interface."""
-        # Set transparency
-        self.root.attributes('-alpha', MAIN_WINDOW_ALPHA)
-        
-        # Create menu
+        self.root.configure(bg="#f5f7fb")
         self._create_menu()
-        
-        # Create main frame
-        self.main_frame = ttk.Frame(self.root, padding="10")
-        self.main_frame.grid(row=0, column=0, sticky=(tk.W, tk.E, tk.N, tk.S))
-        
-        # Configure grid
-        self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(0, weight=1)
-        self.main_frame.columnconfigure(0, weight=1)
-        
-        # Add widgets
+        self.main_frame = tk.Frame(self.root, bg="#f5f7fb", padx=18, pady=14)
+        self.main_frame.pack(fill=tk.BOTH, expand=True)
         self._create_widgets()
-        
-        # Create status bar
-        self._create_status_bar()
-    
+
     def _create_menu(self) -> None:
         """Create application menu."""
         menubar = tk.Menu(self.root)
         self.root.config(menu=menubar)
         
         # File menu
-        file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu = self.file_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="File", menu=file_menu)
+        file_menu.add_command(label="Reprocess Capture...", command=self._reprocess)
         file_menu.add_command(label="Open Captures Folder", command=self._open_captures_folder)
         file_menu.add_separator()
         file_menu.add_command(label="Save Settings", command=self._save_settings)
@@ -413,19 +409,29 @@ class MainWindow:
         file_menu.add_command(label="Exit", command=self.on_closing)
         
         # Settings menu
-        settings_menu = tk.Menu(menubar, tearoff=0)
+        settings_menu = self.settings_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Settings", menu=settings_menu)
         settings_menu.add_checkbutton(
             label="Enable Debug Logging",
             variable=self.debug_enabled,
             command=self._toggle_debug
         )
-        settings_menu.add_checkbutton(
-            label="Document Optimization",
-            variable=self.use_document_mode,
-            command=self._on_document_mode_toggle
-        )
         settings_menu.add_separator()
+        transparency_menu = tk.Menu(settings_menu, tearoff=0)
+        settings_menu.add_cascade(label="Capture transparency", menu=transparency_menu)
+        for level in CAPTURE_TRANSPARENCY_LEVELS:
+            label = f"{level}%"
+            if level == 0:
+                label += " (opaque)"
+            elif level == DEFAULT_CAPTURE_TRANSPARENCY:
+                label += " (default)"
+            transparency_menu.add_radiobutton(
+                label=label, variable=self.transparency_var, value=level, command=self._change_transparency
+            )
+        transparency_menu.add_separator()
+        transparency_menu.add_checkbutton(
+            label="Reveal toolbar on hover", variable=self.reveal_on_hover, command=self._change_transparency
+        )
         settings_menu.add_command(
             label="Configure Capture Interval...",
             command=self._configure_interval
@@ -444,411 +450,408 @@ class MainWindow:
         help_menu.add_command(label="Instructions", command=self._show_instructions)
         help_menu.add_command(label="Privacy & Security", command=self._show_privacy_security)
     
-    def _create_widgets(self) -> None:
-        """Create main window widgets."""
-        row = 0
-        
-        # Title
-        title_label = ttk.Label(
-            self.main_frame,
-            text=APP_NAME,
-            font=("Arial", 20, "bold")
-        )
-        title_label.grid(row=row, column=0, pady=5)
-        row += 1
-        
-        # Version
-        version_label = ttk.Label(
-            self.main_frame,
-            text=f"Version {APP_VERSION}",
-            font=("Arial", 8)
-        )
-        version_label.grid(row=row, column=0, pady=5)
-        row += 1
-        
-        # Language selection
-        lang_frame = ttk.LabelFrame(
-            self.main_frame,
-            text="Select Language",
-            padding="10"
-        )
-        lang_frame.grid(row=row, column=0, pady=5, sticky=(tk.W, tk.E))
-        row += 1
-        
-        self.lang_combo = ttk.Combobox(
-            lang_frame,
-            textvariable=self.selected_lang,
-            values=[lang[0] for lang in SUPPORTED_LANGUAGES],
-            state="readonly",
-            width=20
-        )
-        self.lang_combo.pack(pady=5)
+    def _create_widgets(self):
+        surface, ink, muted, accent = "#f5f7fb", "#172943", "#475e78", "#2159be"
+        panel = self.main_frame
+
+        def row(top=0):
+            frame = tk.Frame(panel, bg=surface)
+            frame.pack(fill=tk.X, pady=(top, 0))
+            return frame
+
+        def label(parent, title, size=9, color=muted, weight="normal", **kwargs):
+            return tk.Label(parent, text=title, bg=surface, fg=color, font=("Segoe UI", size, weight),
+                            anchor="w", **kwargs)
+
+        heading = row()
+        label(heading, APP_NAME, 17, ink, "bold").pack(side=tk.LEFT)
+        label(heading, "", color=accent, textvariable=self.status_var, justify=tk.RIGHT,
+              wraplength=155).pack(side=tk.RIGHT)
+        fields = row(10)
+        label(fields, "Language", 10, ink).pack(side=tk.LEFT)
+        self.lang_combo = ttk.Combobox(fields, textvariable=self.selected_lang, state="readonly",
+                                       values=[lang[0] for lang in SUPPORTED_LANGUAGES], width=17,
+                                       font=("Segoe UI", 10))
+        self.lang_combo.pack(side=tk.RIGHT, ipady=3)
         self.lang_combo.bind("<<ComboboxSelected>>", self._on_language_changed)
-        
-        # Start/Stop button (ColorButton: honors green/red bg on macOS too)
-        self.start_button = ColorButton(
-            self.main_frame,
-            text="START",
-            command=self._toggle_capture,
-            bg="#4CAF50",
-            fg="white",
-            font=("Arial", 11, "bold"),
-            relief=tk.FLAT,
-            padx=20,
-            pady=8,
-            activebackground="#45a049"
+        modes = row(12)
+        self.mode_buttons = []
+        for title, document in (("Captions", False), ("Document", True)):
+            button = tk.Radiobutton(
+                modes, text=title, value=document, variable=self.use_document_mode,
+                command=self._on_document_mode_toggle, indicatoron=False, relief=tk.FLAT,
+                offrelief=tk.FLAT, fg=ink, bg="#e9edf4", activebackground="#dde9ff",
+                selectcolor="#bfd6ff", font=("Segoe UI", 10), pady=5, cursor="hand2",
+            )
+            button.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=1)
+            self.mode_buttons.append(button)
+
+        self.actions = row(12)
+        button_type = ColorButton if sys.platform == "darwin" else tk.Button
+        self.start_button = button_type(
+            self.actions, text="Start capture", command=self._toggle_capture,
+            bg=accent, activebackground="#184596", fg="white", activeforeground="white",
+            relief=tk.FLAT, font=("Segoe UI", 11, "bold"), pady=7, cursor="hand2"
         )
-        self.start_button.grid(row=row, column=0, pady=8)
-        row += 1
-        
-        # Status label
-        self.status_label = ttk.Label(
-            self.main_frame,
-            textvariable=self.status_var,
-            wraplength=220,
-            justify='center'
+        self.start_button.pack(side=tk.RIGHT, fill=tk.X, expand=True)
+        session_button = ColorButton if sys.platform == "darwin" else ttk.Button
+        self.pause_button = session_button(self.actions, text="Pause", width=7, command=self._toggle_pause)
+        self.redraw_button = session_button(self.actions, text="Redraw", width=7, command=self._redraw)
+        self.locate_button = session_button(self.actions, text="Locate", width=7, command=self._locate)
+        if sys.platform == "darwin":
+            for button in (self.pause_button, self.redraw_button, self.locate_button):
+                button.configure(padx=4, relief=tk.FLAT, bg="#e9edf4", fg=ink)
+        preview = row(14)
+        label(preview, "Live preview", 10, ink, "bold").pack(side=tk.LEFT)
+        self.timer_label = label(preview, "", 9, accent)
+        self.timer_label.pack(side=tk.RIGHT)
+        self.quality_label = label(preview, "", 9, muted)
+        self.quality_label.pack(side=tk.RIGHT, padx=8)
+        footer = tk.Frame(panel, bg=surface)
+        footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        label(footer, "", textvariable=self.interval_status_var).pack(side=tk.LEFT)
+        button_type(footer, text="Open captures", command=self._open_captures_folder, relief=tk.FLAT,
+                  font=("Segoe UI", 9, "bold"), fg=accent, bg=surface, cursor="hand2").pack(side=tk.RIGHT)
+        self.captured_text_display = tk.Label(
+            panel, text="Your latest caption will appear here.", anchor="nw", justify=tk.LEFT,
+            font=("Segoe UI", 10), fg=muted, bg="white", height=4, width=1, padx=10, pady=9,
+            highlightthickness=1, highlightbackground="#d9e1ef"
         )
-        self.status_label.grid(row=row, column=0, pady=5)
-        row += 1
-        
-        # Captured text display
-        text_frame = ttk.LabelFrame(
-            self.main_frame,
-            text="Captured Text",
-            padding="10"
+        self.captured_text_display.pack(fill=tk.BOTH, expand=True, pady=(5, 0))
+        self.captured_text_display.bind(
+            "<Configure>", lambda e: self.captured_text_display.configure(wraplength=max(50, e.width - 24))
         )
-        text_frame.grid(row=row, column=0, pady=8, sticky=(tk.W, tk.E))
-        
-        self.captured_text_display = ttk.Label(
-            text_frame,
-            text="Captured text will appear here",
-            foreground='#888888',
-            wraplength=200,
-            justify='left'
-        )
-        self.captured_text_display.pack(pady=5, fill=tk.X, expand=True)
-    
-    def _create_status_bar(self) -> None:
-        """Create status bar."""
-        self.statusbar = ttk.Frame(self.root)
-        self.statusbar.grid(row=999, column=0, sticky=(tk.W, tk.E))
-        
-        # Interval status
-        self.interval_label = ttk.Label(
-            self.statusbar,
-            textvariable=self.interval_status_var,
-            foreground='#555555'
-        )
-        self.interval_label.pack(side=tk.LEFT, padx=5, pady=2)
-    
-    def _configure_window(self) -> None:
-        """Configure window properties."""
-        # With DPI awareness, we need larger logical dimensions to get proper physical size
-        # Increase base size to compensate for DPI scaling making windows appear smaller
-        window_width = int(MAIN_WINDOW_WIDTH * 1.4)  # Make 40% larger
-        window_height = int(MAIN_WINDOW_HEIGHT * 1.4)  # Make 40% larger
-        
-        self.logger.info(f"Setting window size: {window_width}x{window_height} (logical pixels, scaled from {MAIN_WINDOW_WIDTH}x{MAIN_WINDOW_HEIGHT})")
-        
-        # Set size and position
-        self.root.geometry(f"{window_width}x{window_height}")
-        self.root.minsize(window_width, window_height)
-        self.root.maxsize(window_width, window_height)
-        
-        # Center window
+        self._show_interval_range()
+
+    def _show_interval_range(self):
+        cfg = self.capture_config
+        mode = "Visual" if cfg.visual_polling else "Auto"
+        self.interval_status_var.set(f"{mode} · {cfg.min_capture_interval:g}–{cfg.max_capture_interval:g} s")
+
+    def _session_controls(self, active):
+        state = tk.DISABLED if active else tk.NORMAL
+        self.lang_combo.config(state=tk.DISABLED if active else "readonly")
+        for button in self.mode_buttons:
+            button.config(state=state)
+        self.file_menu.entryconfig("Load Settings", state=state)
+        self.file_menu.entryconfig("Reprocess Capture...", state=state)
+        for name in ("Configure Capture Interval...", "Configure Post-Processing..."):
+            self.settings_menu.entryconfig(name, state=state)
+        if active:
+            self.pause_button.pack(side=tk.LEFT, padx=(0, 6), fill=tk.Y)
+            self.redraw_button.pack(side=tk.LEFT, padx=(0, 6), fill=tk.Y)
+            self.locate_button.pack(side=tk.LEFT, padx=(0, 6), fill=tk.Y)
+            self.start_button.config(text="Stop", bg="#ba303d", activebackground="#942636")
+        else:
+            self._paused = False
+            self.pause_button.config(text="Pause")
+            self.pause_button.pack_forget()
+            self.timer_label.config(text="")
+            self.quality_label.config(text="")
+            self.redraw_button.pack_forget()
+            self.locate_button.pack_forget()
+            self.start_button.config(text="Start capture", bg="#2159be", activebackground="#184596", state=tk.NORMAL)
+            self._show_interval_range()
+
+    def _configure_window(self):
         self.root.update_idletasks()
-        x = (self.root.winfo_screenwidth() - window_width) // 2
-        y = (self.root.winfo_screenheight() - window_height) // 2
-        self.root.geometry(f"+{x}+{y}")
-
-        # Set icon if available
-        self._set_window_icon()
-
-        # Bring the app to the front and make it the active application on
-        # startup (see _activate_macos for why this is needed on macOS)
-        if sys.platform == 'darwin':
-            self.root.after(100, self._activate_macos)
+        scale = max(1.0, self.root.winfo_fpixels("1i") / 96)
+        width = max(round(MAIN_WINDOW_WIDTH * scale), self.root.winfo_reqwidth())
+        height = max(round(MAIN_WINDOW_HEIGHT * scale), self.root.winfo_reqheight())
+        width = min(width, self.root.winfo_screenwidth())
+        height = min(height, self.root.winfo_screenheight() - 80)
+        x = (self.root.winfo_screenwidth() - width) // 2
+        y = (self.root.winfo_screenheight() - height) // 2
+        self.root.minsize(width, height)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
 
     def _activate_macos(self) -> None:
-        """
-        Make CaptiOCR the frontmost, active application on macOS.
-
-        A Tk app that is not the active application swallows the first click
-        on each of its windows just to activate itself, so buttons feel like
-        they need a second click. Registering a normal activation policy via
-        AppKit (available inside the bundled .app) fixes this properly; the
-        lift/focus fallback at least raises the window when AppKit is absent
-        (e.g. running from source without pyobjc).
-        """
         try:
             from AppKit import NSApp, NSApplicationActivationPolicyRegular
             app = NSApp()
             if app is not None:
                 app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
                 app.activateIgnoringOtherApps_(True)
-                self.logger.info("Activated app via AppKit")
-        except Exception as e:
-            self.logger.debug(f"AppKit activation unavailable: {e}")
-
-        # Always raise/focus the window as a portable fallback
-        try:
-            self.root.lift()
-            self.root.attributes('-topmost', True)
-            self.root.after(300, lambda: self.root.attributes('-topmost', False))
-            self.root.focus_force()
-        except Exception as e:
-            self.logger.debug(f"Window raise/focus failed: {e}")
+        except (ImportError, RuntimeError) as exc:
+            self.logger.warning("AppKit activation unavailable: %s", exc)
+        self.root.lift()
+        self.root.focus_force()
 
     def _set_window_icon(self) -> None:
-        """Set window icon (.ico on Windows, PNG via iconphoto elsewhere)."""
-        try:
-            if sys.platform == 'win32':
-                icon_path = self.file_manager.get_resource_path("icon.ico")
-                if icon_path.exists():
-                    self.root.iconbitmap(str(icon_path))
+        """Give Tk both the large application icon and the small Windows title-bar icon."""
+        icons = []
+        filenames = ("icon.ico", "icon16.ico")
+        if sys.platform == "darwin":
+            filenames = ("icon.png",) if getattr(sys, "frozen", False) else ("captiocr_logo.png",)
+        for filename in filenames:
+            path = self.file_manager.get_resource_path(filename)
+            try:
+                with Image.open(path) as image:
+                    icons.append(ImageTk.PhotoImage(image.convert("RGBA"), master=self.root))
+            except (OSError, ValueError, tk.TclError) as exc:
+                self.logger.warning("Cannot load %s: %s", filename, exc)
 
-                # Also try to set the smaller icon for title bar
-                icon16_path = self.file_manager.get_resource_path("icon16.ico")
-                if icon16_path.exists():
-                    self.root.iconbitmap(default=str(icon16_path))
-            else:
-                from ..config.constants import APP_PATH
-                for png_path in (
-                    self.file_manager.get_resource_path("icon.png"),
-                    APP_PATH / "captiocr_logo.png",
-                ):
-                    if png_path.exists():
-                        self._icon_image = tk.PhotoImage(file=str(png_path))
-                        self.root.iconphoto(True, self._icon_image)
-                        break
+        if icons:
+            try:
+                self.root.iconphoto(True, *icons)
+            except tk.TclError as exc:
+                self.logger.warning("Cannot set the window icon: %s", exc)
 
-        except Exception as e:
-            self.logger.warning(f"Could not set window icon: {e}")
-    
     def _load_settings(self) -> None:
         """Load application settings."""
         if self.settings.load_last_config():
-            # Apply loaded settings
-            self.selected_lang.set(self.settings.language)
-            self.debug_enabled.set(self.settings.debug_enabled)
-            self.use_caption_mode.set(self.settings.use_caption_mode)
-            self.use_document_mode.set(not self.settings.use_caption_mode)
-            self.text_processor.similarity_threshold = self.settings.text_similarity_threshold
+            self._apply_settings()
 
-            # Apply debug mode
-            self.settings.apply_debug_mode()
+    def _apply_settings(self) -> None:
+        """Sync the controls and capture worker after loading any profile."""
+        self.capture_config = self.settings.capture_config
+        self.screen_capture.capture_config = self.capture_config
+        self.selected_lang.set(self.settings.language)
+        self.debug_enabled.set(self.settings.debug_enabled)
+        self.transparency_var.set(self.settings.capture_transparency)
+        self.reveal_on_hover.set(self.settings.reveal_on_hover)
+        self.use_caption_mode.set(self.settings.use_caption_mode)
+        self.use_document_mode.set(not self.settings.use_caption_mode)
+        self.text_processor.similarity_threshold = self.settings.text_similarity_threshold
+        self.settings.apply_debug_mode()
+        self._show_interval_range()
 
-            # Update interval display with loaded values
-            self.interval_status_var.set(f"Interval: {self.settings.capture_config.min_capture_interval:.1f}s")
-    
-    def _toggle_capture(self) -> None:
-        """Toggle between start and stop capture."""
-        if not self.is_capturing:
-            self._start_capture()
-        else:
-            # Use the same stop logic as the blue bar STOP button
-            if self.capture_window and self.capture_window._window_exists():
-                self.capture_window._on_stop_clicked()
-    
-    def _start_capture(self) -> None:
-        """Start capture process."""
-        if self._stopping_capture or self.screen_capture.is_running or self.selection_window:
-            self.logger.warning("Cannot start another selection while capture is active or stopping")
+    def _toggle_capture(self):
+        if self._stopping or self._shutting_down or (not self.is_capturing and self.root.grab_current()):
             return
+        if self.is_capturing:
+            self._stop_capture()
+        elif not self.selection_window:
+            self._start_capture()
+
+    def _start_capture(self):
+        if not self.ocr_processor.is_tesseract_available():
+            messagebox.showerror("Tesseract Error", "Please install Tesseract first.")
+            return
+        self._select_area()
+
+    def _toggle_pause(self):
+        if self._stopping or not self.is_capturing or self.selection_window:
+            return
+        self._paused = not self._paused
+        self.screen_capture.hold("pause", self._paused)
+        action = "Resume" if self._paused else "Pause"
+        self.pause_button.config(text=action)
+        self.capture_window.pause_button.config(text=action)
+        self.status_var.set("Paused" if self._paused else "Capturing")
+
+    def _locate(self):
+        if self.is_capturing and not self._stopping and not self.selection_window and self.capture_window:
+            self.capture_window.locate()
+
+    def _redraw(self):
+        if self.is_capturing and not self._stopping and not self.selection_window:
+            self.screen_capture.hold("selection", True)
+            self.capture_window.hide()
+            self._select_area()
+
+    def _select_area(self):
         try:
-            self.logger.info("Starting capture process")
-            
-            # Refresh monitor information when START is pressed
-            if MONITOR_REFRESH_ON_START:
-                self.logger.info("Refreshing monitor configuration...")
-                self.status_var.set("Detecting monitors...")
-                self.root.update_idletasks()  # Update UI
-                
-                try:
-                    if self.monitor_manager.refresh_monitors():
-                        monitor_count = self.monitor_manager.get_monitor_count()
-                        multi_monitor = self.monitor_manager.has_multi_monitor()
-                        
-                        self.logger.info(f"Monitor refresh complete: {monitor_count} monitor(s) detected")
-                        
-                        # Update settings with detected monitor configuration
-                        self.settings.update_monitor_config(self.monitor_manager)
-                        
-                        # Save settings to persist monitor configuration
-                        self.settings.save_last_config()
-                        
-                        if multi_monitor:
-                            self.logger.info("Multi-monitor setup detected - selection will cover all monitors")
-                        else:
-                            self.logger.info("Single monitor setup detected")
-                    else:
-                        if sys.platform == 'darwin':
-                            raise RuntimeError("Could not detect the primary macOS display")
-                        self.logger.warning("Monitor refresh failed, using defaults")
-                        messagebox.showwarning(
-                            "Monitor Detection", 
-                            "Could not detect monitors properly. Using default settings.\n" +
-                            "Selection may not work correctly on multi-monitor setups."
-                        )
-                except Exception as e:
-                    self.logger.error(f"Error during monitor refresh: {e}")
-                    messagebox.showerror(
-                        "Monitor Detection Error",
-                        f"Error detecting monitors: {str(e)}"
-                    )
-                    return
-            
             self.screen_capture.ensure_screen_capture_permission()
-            self.status_var.set(
-                "Select area on the primary display" if sys.platform == 'darwin'
-                else "Select area and press Enter"
-            )
-            
-            # Create selection window with monitor manager and settings
+            if not self.monitor_manager.refresh_monitors():
+                raise RuntimeError("Could not detect the current displays.")
+            self.settings.update_monitor_config(self.monitor_manager)
+            self.status_var.set("Select an area · Enter to confirm · Esc to cancel")
             self.selection_window = SelectionWindow(self.root, self.monitor_manager, self.settings)
             self.selection_window.on_selection_complete = self._on_selection_complete
             self.selection_window.on_selection_cancelled = self._on_selection_cancelled
             self.selection_window.show()
-            
-        except Exception as e:
-            self.logger.error(f"Error starting capture: {e}")
-            messagebox.showerror("Error", f"Failed to start capture: {str(e)}")
-    
-    def _on_selection_complete(self, area: tuple, scale_factor: float = None) -> None:
-        """Handle completed area selection."""
-        self.logger.info(f"Selection complete: {area}")
-        self.capture_area = area
-        
-        # Salva il scale factor
-        if scale_factor:
-            self._last_scale_factor = scale_factor
-        
-        # La selection window si distrugge da sola ora
+        except Exception as exc:
+            self.logger.exception("Selection failed")
+            if self.selection_window:
+                self.selection_window.destroy()
+            self._on_selection_cancelled()
+            messagebox.showerror("Selection failed", str(exc))
+
+    def _on_selection_complete(self, area, scale_factor=None):
         self.selection_window = None
-        
-        # Start capture immediatamente
+        self._last_scale_factor = scale_factor
+        if not self.monitor_manager.refresh_monitors() or not self.monitor_manager.validate_capture_area(area):
+            self._on_selection_cancelled()
+            messagebox.showwarning("Display changed", "Select an area on the current displays.")
+            return
+        if self.is_capturing:
+            self.capture_window.capture_area = area
+            self._on_capture_window_moved(area)
+            self._restore_overlay()
+            return
+        self.capture_area = area
         self._begin_capture()
-    
-    def _on_selection_cancelled(self) -> None:
-        """Handle cancelled selection."""
-        self.logger.info("Selection cancelled")
-        
-        # Clean up selection window
-        if self.selection_window:
-            self.selection_window.destroy()
-            self.selection_window = None
-        
-        self.status_var.set("Selection cancelled")
-    
-    def _begin_capture(self) -> None:
-        """Begin the actual capture process."""
+
+    def _on_selection_cancelled(self):
+        self.selection_window = None
+        if self.is_capturing:
+            self._restore_overlay()
+        else:
+            self.status_var.set("Selection cancelled")
+
+    def _restore_overlay(self):
+        if not self.monitor_manager.validate_capture_area(self.capture_area):
+            self.screen_capture.last_error = "The original area is no longer on a connected display."
+            self._stop_capture()
+            return
         try:
-            # Verify OCR is available
-            if not self.ocr_processor.is_tesseract_available():
-                messagebox.showerror(
-                    "Tesseract Error",
-                    "Tesseract OCR is not available. Please install it first."
-                )
-                self.start_button.config(state=tk.NORMAL)
-                return
-            
-            scale_factor = getattr(self, '_last_scale_factor', 1.0)
-            self.capture_window = CaptureWindow(
-                self.root,
-                self.capture_area,
-                scale_factor
-            )
-            self.capture_window.on_stop = self._stop_capture
-            self.capture_window.on_position_changed = self._on_capture_window_moved
             self.capture_window.show()
-            
-            # Get language code
-            lang_code = self._get_language_code()
-            if not lang_code:
-                # Use English as fallback
-                lang_code = "eng"
-            
-            # The capture area will be adjusted by the CaptureWindow itself
-            # to account for the control frame positioned above it
+        except tk.TclError:
+            self.logger.exception("Cannot restore the capture controls")
+            self.screen_capture.last_error = "Could not restore the capture controls."
+            self._stop_capture()
+            return
+        self.status_var.set("Paused" if self._paused else "Capturing")
+        # Give the compositor time to remove the selection surface.
+        if self._resume_id is not None:
+            self.root.after_cancel(self._resume_id)
+        self._resume_id = self.root.after(150, self._resume_selection)
+
+    def _resume_selection(self):
+        self._resume_id = None
+        if self.is_capturing and not self.selection_window and not self._stopping:
+            self.screen_capture.hold("selection", False)
+
+    def _begin_capture(self):
+        try:
+            lang_code = self._get_language_code() or "eng"
+            self.capture_window = CaptureWindow(
+                self.root, self.capture_area, self.monitor_manager, transparency=self.settings.capture_transparency
+            )
+            self.capture_window.reveal_on_hover = self.settings.reveal_on_hover
+            self.capture_window.on_stop = self._stop_capture
+            self.capture_window.on_redraw = self._redraw
+            self.capture_window.on_pause = self._toggle_pause
+            self.capture_window.on_position_changed = self._on_capture_window_moved
+            self.capture_window.on_drag = lambda moving: self.screen_capture.hold("drag", moving)
+            self.capture_window.show()
             self.screen_capture.set_capture_area(self.capture_area)
-            
-            # Start capture
-            if self.screen_capture.start_capture(lang_code, self.use_caption_mode.get()):
+            if not self.screen_capture.start_capture(lang_code, self.use_caption_mode.get()):
+                raise RuntimeError("Could not start capture.")
+            self.is_capturing = True
+            self.status_var.set("Capturing")
+            self._session_controls(True)
+            self._display_retry = False
+            self._monitor_check = time.monotonic()
+            self._poll_id = self.root.after(100, self._poll_capture)
+        except Exception as exc:
+            self.logger.exception("Could not begin capture")
+            if self.screen_capture.is_running:
                 self.is_capturing = True
-                self.status_var.set("Capturing... (Press Ctrl+Q or STOP to stop)")
-                # Show initial interval in status bar
-                self._on_interval_change(self.capture_config.current_interval)
-                # Change button to STOP
-                self.start_button.config(
-                    text="STOP",
-                    bg="#f44336",
-                    activebackground="#da190b"
-                )
-                self.root.after(100, self._poll_capture_worker)
+                self._stop_capture()
             else:
-                messagebox.showerror("Error", "Failed to start capture")
                 self._cleanup_capture()
-                
-        except Exception as e:
-            self.logger.error(f"Error beginning capture: {e}")
-            messagebox.showerror("Error", f"Failed to begin capture: {str(e)}")
-            self._cleanup_capture()
-    
-    def _poll_capture_worker(self) -> None:
-        if not self.is_capturing or self._stopping_capture:
+            messagebox.showerror("Capture failed", str(exc))
+
+    def _check_displays(self):
+        previous = self.monitor_manager.monitors
+        if not self.monitor_manager.refresh_monitors():
+            # A docking transition can temporarily leave the desktop unavailable.
+            self._display_retry = True
+            self.screen_capture.hold("display", True)
+            self.status_var.set("Checking displays...")
+            return
+        if not self.monitor_manager.validate_capture_area(self.capture_area):
+            self._redraw()
+        elif self.monitor_manager.monitors != previous:
+            # A valid rectangle can still have a new virtual desktop origin.
+            self.screen_capture.set_capture_area(self.capture_area)
+            self.capture_window.refresh_position()
+        if self._display_retry:
+            self._display_retry = False
+            self.screen_capture.hold("display", False)
+            if not self.selection_window:
+                self.status_var.set("Paused" if self._paused else "Capturing")
+
+    def _poll_capture(self):
+        self._poll_id = None
+        if not self.is_capturing or self._stopping:
             return
         if not self.screen_capture.is_running:
             self._stop_capture()
-        else:
-            self.root.after(100, self._poll_capture_worker)
-
-    def _stop_capture(self) -> None:
-        """Keep Tk responsive until the bounded capture/OCR operation exits."""
-        if self._stopping_capture:
             return
-        self._stopping_capture = True
+        check_interval = 1 if self._display_retry else 5
+        if not self.selection_window and time.monotonic() - self._monitor_check >= check_interval:
+            self._monitor_check = time.monotonic()
+            self._check_displays()
+            if not self.is_capturing or self._stopping:
+                return
+        try:
+            while True:
+                self._update_captured_text(self._updates.get_nowait())
+        except Empty:
+            pass
+        seconds = self.screen_capture.elapsed_seconds
+        timer = f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}"
+        self.timer_label.config(text=timer)
+        self.capture_window.handle.config(text="Paused" if self._paused else timer)
+        confidence = self.screen_capture.confidence
+        self.quality_label.config(text="OCR —" if confidence is None else f"OCR {confidence:.0f}/100")
+        if self.capture_config.visual_polling:
+            self._show_interval_range()
+        else:
+            self.interval_status_var.set(f"Interval: {self.capture_config.current_interval:.1f}s")
+        self._poll_id = self.root.after(100, self._poll_capture)
+
+    def _stop_capture(self):
+        if self._stopping or not self.is_capturing:
+            return
+        self._stopping = True
         self.screen_capture.request_stop()
-        self.start_button.config(state=tk.DISABLED, text="Stopping...")
-        self.status_var.set("Stopping capture...")
+        for timer in (self._poll_id, self._resume_id):
+            if timer is not None:
+                self.root.after_cancel(timer)
+        self._poll_id = self._resume_id = None
+        if self.selection_window:
+            self.selection_window.destroy()
+            self.selection_window = None
         if self.capture_window:
             self.capture_window.hide()
-        self._finish_stop_capture()
+        self.start_button.config(state=tk.DISABLED, text="Stopping...")
+        self._finish_stop()
 
-    def _finish_stop_capture(self) -> None:
+    def _finish_stop(self):
         if self.screen_capture.is_running:
-            self.root.after(100, self._finish_stop_capture)
+            self.root.after(100, self._finish_stop)
             return
         try:
-            self.logger.info("Stopping capture")
-            
-            # Stop screen capture
-            output_file = self.screen_capture.stop_capture()
-            
-            # Clean up capture window
-            if self.capture_window:
-                self.capture_window.destroy()
-                self.capture_window = None
-            
-            # Process the file if it exists
-            if output_file:
-                self._process_capture_file(output_file)
+            path = self.screen_capture.stop_capture()
+            if path:
+                self._process_capture_file(path)
+            if self.screen_capture.last_error:
+                self.status_var.set(self.screen_capture.last_error)
+                if not self._shutting_down:
+                    messagebox.showerror("Capture stopped", self.screen_capture.last_error)
+        finally:
+            self._cleanup_capture()
+            if self._shutting_down:
+                self.on_closing()
+
+    def _reprocess(self):
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Select a RAW capture", initialdir=self.file_manager.CAPTURES_DIR,
+            filetypes=[("Text captures", "*.txt")],
+        )
+        if not path:
+            return
+        current = messagebox.askyesnocancel(
+            "Reprocess Capture", "Use your current settings?\n\n"
+            "Choose No to reuse the recorded settings or defaults for older files. "
+            "A new file will be saved next to the original.", parent=self.root,
+        )
+        if current is None:
+            return
+        try:
+            output = reprocess(path, config=self.capture_config if current else None)
+            if output:
+                messagebox.showinfo("Capture processed", f"Saved {output}", parent=self.root)
             else:
-                self.status_var.set("Capture stopped")
-            
-            # Reset state
-            self._cleanup_capture()
-            
-        except Exception as e:
-            self.logger.error(f"Error stopping capture: {e}")
-            self.status_var.set(f"Error: {str(e)}")
-            self._cleanup_capture()
-        if self.screen_capture.last_error:
-            self.status_var.set(f"Capture failed: {self.screen_capture.last_error}")
-            if not getattr(self, '_shutting_down', False):
-                messagebox.showerror("Capture Failed", self.screen_capture.last_error)
-        if getattr(self, '_shutting_down', False):
-            self.on_closing()
-    
+                messagebox.showwarning("No text", "No timestamped captions found.")
+        except (ValueError, OSError) as exc:
+            self.logger.error("Reprocessing failed (%s)", type(exc).__name__)
+            messagebox.showerror("Could not process capture", str(exc))
+
     def _process_capture_file(self, filepath: str) -> None:
         """Process the captured file."""
         try:
@@ -866,7 +869,7 @@ class MainWindow:
 
                 # If user cancelled, don't process the file
                 if custom_name is None:
-                    self.status_var.set("Save cancelled")
+                    self.status_var.set("RAW saved")
                     return
             
             if custom_name:
@@ -876,16 +879,10 @@ class MainWindow:
             # Process the file
             processed_file = self.screen_capture.process_capture_file(filepath, custom_name)
             
-            if processed_file:
-                if custom_name:
-                    self.status_var.set(f"Saved as: {custom_name}")
-                else:
-                    self.status_var.set("Capture processed and saved")
-            else:
-                self.status_var.set("Capture saved (no processing needed)")
-                
-        except Exception as e:
-            self.logger.error(f"Error processing capture file: {e}")
+            self.status_var.set("Transcript saved" if processed_file else "No captions found")
+
+        except (OSError, ValueError, tk.TclError) as e:
+            self.logger.error("Processing failed (%s)", type(e).__name__)
             self.status_var.set("Capture saved (processing failed)")
     
     def _cleanup_capture(self) -> None:
@@ -893,60 +890,37 @@ class MainWindow:
         if self.capture_window:
             self.capture_window.destroy()
             self.capture_window = None
+        self._stopping = False
         self.is_capturing = False
-        self._stopping_capture = False
         self.capture_area = None
-        self.interval_status_var.set("Interval: --")
-        
-        # Reset button to START
-        self.start_button.config(
-            text="START",
-            bg="#4CAF50",
-            activebackground="#45a049",
-            state=tk.NORMAL
-        )
-        
-        # Clear captured text display
-        self.captured_text_display.config(
-            text="Captured text will appear here",
-            foreground='#888888'
-        )
-    
+        while not self._updates.empty():
+            self._updates.get_nowait()
+        self._session_controls(False)
+        self.captured_text_display.config(text="Your latest caption will appear here.", foreground="#475e78")
+
     def _on_capture_window_moved(self, new_area: tuple) -> None:
         """Handle capture window movement."""
         self.capture_area = new_area
         self.screen_capture.set_capture_area(new_area)
     
-    def _on_text_captured(self, text: str) -> None:
-        """Handle captured text."""
-        # Update UI on main thread
-        self.root.after(0, lambda: self._update_captured_text(text))
-    
     def _update_captured_text(self, text: str) -> None:
         """Update captured text display."""
-        display_text = self.text_processor.truncate_for_display(text)
+        display_text = text if len(text) <= 135 else "…" + text[-134:]
         self.captured_text_display.config(
             text=display_text,
             foreground='black'
         )
     
-    def _on_status_update(self, status: str) -> None:
-        """Handle status update."""
-        self.root.after(0, lambda: self.status_var.set(status))
-    
-    def _on_interval_change(self, interval: float) -> None:
-        """Handle interval change."""
-        self.root.after(0, lambda: self.interval_status_var.set(f"Interval: {interval:.1f}s"))
-    
     def _on_document_mode_toggle(self) -> None:
         """Handle document mode toggle - invert logic for caption mode."""
         # Inverted logic: Document Mode checked = Caption Mode OFF
         self.use_caption_mode.set(not self.use_document_mode.get())
+        self.settings.use_caption_mode = self.use_caption_mode.get()
         
         mode = "Document Mode" if self.use_document_mode.get() else "Caption Mode"
         self.logger.info(f"OCR mode changed to: {mode}")
     
-    def _get_language_code(self) -> Optional[str]:
+    def _get_language_code(self) -> str | None:
         """Get the selected language code."""
         selected = self.selected_lang.get()
         
@@ -1004,13 +978,24 @@ class MainWindow:
         self.settings.debug_enabled = self.debug_enabled.get()
         self.settings.apply_debug_mode()
     
+    def _change_transparency(self) -> None:
+        percent = self.transparency_var.get()
+        self.settings.capture_transparency = percent
+        self.settings.reveal_on_hover = self.reveal_on_hover.get()
+        if self.capture_window is not None:
+            self.capture_window.reveal_on_hover = self.settings.reveal_on_hover
+            self.capture_window.set_transparency(percent)
+        if not self.settings.save_last_config():
+            messagebox.showwarning("Settings", "Capture transparency applies only to this session.")
+
     def _configure_interval(self) -> None:
         """Open interval configuration dialog."""
         dialog = IntervalConfigDialog(self.root, self.capture_config)
-        dialog.show()
+        if dialog.show() and not self.settings.save_last_config():
+            messagebox.showwarning("Settings", "Intervals apply only to this session.")
 
         # Update interval display after dialog closes
-        self.interval_status_var.set(f"Interval: {self.capture_config.min_capture_interval:.1f}s")
+        self._show_interval_range()
 
     def _configure_post_processing(self) -> None:
         """Open post-processing configuration dialog."""
@@ -1047,42 +1032,28 @@ class MainWindow:
         """Open settings loading dialog."""
         dialog = SettingsDialog(self.root, self.settings)
         if dialog.show():
-            # Apply loaded settings
-            self.selected_lang.set(self.settings.language)
-            self.debug_enabled.set(self.settings.debug_enabled)
-            self.use_caption_mode.set(self.settings.use_caption_mode)
-            self.use_document_mode.set(not self.settings.use_caption_mode)
-            self.text_processor.similarity_threshold = self.settings.text_similarity_threshold
-            self.settings.apply_debug_mode()
+            self._apply_settings()
 
-            # Update capture configuration and sync intervals
-            self.capture_config = self.settings.capture_config
-            self.screen_capture.capture_config = self.capture_config
-            
-            # Update interval status display immediately
-            self.interval_status_var.set(f"Interval: {self.capture_config.min_capture_interval:.1f}s")
-    
     def _open_captures_folder(self) -> None:
         """Open captures folder."""
         try:
             self.file_manager.open_directory(self.file_manager.CAPTURES_DIR)
             self.status_var.set("Opened captures folder")
-        except Exception as e:
+        except (OSError, tk.TclError) as e:
             self.logger.error(f"Error opening captures folder: {e}")
-            messagebox.showerror("Error", f"Failed to open captures folder: {str(e)}")
+            messagebox.showerror("Error", f"Failed to open captures folder: {e!s}")
     
     def _open_log_folder(self) -> None:
         """Open logs folder."""
         try:
             self.file_manager.open_directory(self.file_manager.LOGS_DIR)
             self.status_var.set("Opened logs folder")
-        except Exception as e:
+        except (OSError, tk.TclError) as e:
             self.logger.error(f"Error opening logs folder: {e}")
-            messagebox.showerror("Error", f"Failed to open logs folder: {str(e)}")
+            messagebox.showerror("Error", f"Failed to open logs folder: {e!s}")
     
     def _show_about(self):
         """Show About dialog with information from version.txt."""
-        shortcut = "in-app" if sys.platform == 'darwin' else "global"
         about_text = f"""{app_info.app_name}
 Version {app_info.version_string}
 
@@ -1092,8 +1063,8 @@ and subtitles from video conferencing applications.
 Developed by: {app_info.author}
 Website: {app_info.url}
 
-Note: CaptiOCR registers an {shortcut} Ctrl+Q hotkey to stop
-capture. See Help → Privacy & Security for details.
+Ctrl+Q controls capture while CaptiOCR has focus.
+See Help → Privacy & Security for details.
 
 © {datetime.now().year} - OCR caption capture solution"""
 
@@ -1104,10 +1075,10 @@ capture. See Help → Privacy & Security for details.
         disclosure = (
             "Privacy & Security disclosure\n\n"
             "Hotkey:\n"
-            "  Ctrl+Q is system-wide on Windows. On macOS it works\n"
-            "  only while a CaptiOCR window has focus. The application\n"
-            "  does NOT log, store, or transmit keystrokes; only the\n"
-            "  Ctrl+Q event is observed.\n\n"
+            "  Only Windows uses the optional 'keyboard' module for global\n"
+            "  Ctrl+Q. If unavailable, Ctrl+Q works only when CaptiOCR\n"
+            "  has focus. CaptiOCR does not log, store, or transmit\n"
+            "  keystrokes.\n\n"
             "Screen capture:\n"
             "  Only the rectangular region you select is captured. OCR\n"
             "  runs locally via Tesseract \u2014 no images or text are sent\n"
@@ -1115,8 +1086,8 @@ capture. See Help → Privacy & Security for details.
             "Local data:\n"
             "  Captures, logs, settings and downloaded language files\n"
             "  are stored under your local user data folder\n"
-            "  (%LOCALAPPDATA%\\CaptiOCR on Windows, ~/Library/\n"
-            "  Application Support/CaptiOCR on macOS). You can delete\n"
+            "  (~/Library/Application Support/CaptiOCR on macOS,\n"
+            "  %LOCALAPPDATA%\\CaptiOCR on Windows). You can delete\n"
             "  them at any time.\n\n"
             "More details: see SECURITY.md and PRIVACY.md in the repository."
         )
@@ -1181,19 +1152,19 @@ capture. See Help → Privacy & Security for details.
 
         text_widget.insert(tk.END, "\nDuring Capture\n", "section")
         text_widget.insert(tk.END, (
-            "5.  The yellow capture window shows the active area.\n"
-            "     You can drag it to follow moving captions.\n"
-            "6.  Text is captured every 3\u20134 seconds (configurable).\n"
-            "7.  A raw capture file is saved automatically in the\n"
-            "     captures/ folder with full OCR content.\n"
+            "5.  Drag the timer or border. Select Redraw to change\n"
+            "     its size or display. Enter confirms and Esc restores it.\n"
+            "     Locate highlights the area for 2.4 seconds.\n"
+            "6.  Pause and Resume keep one file. The timer excludes pauses.\n"
+            "7.  OCR shows the latest average word confidence.\n"
+            "     The RAW file is saved automatically while capturing.\n"
         ), "body")
 
         text_widget.insert(tk.END, "\nStopping & Post-Processing\n", "section")
         text_widget.insert(tk.END, (
             "8.  Press the Stop button or Ctrl+Q to end capture.\n"
-            "9.  After stopping, a processed file is generated with\n"
-            "     deduplication, speaker labels, and cleaned text.\n"
-            "10. Open your files via File \u2192 Open Captures Folder.\n"
+            "9.  Enter a name or leave it blank to process. Cancel keeps only RAW.\n"
+            "10. Use File > Reprocess Capture to try different settings.\n"
         ), "body")
 
         text_widget.insert(tk.END, "\nKeyboard Shortcuts\n", "section")
@@ -1207,11 +1178,9 @@ capture. See Help → Privacy & Security for details.
         text_widget.insert(tk.END, "\nSettings\n", "section")
         text_widget.insert(tk.END, (
             "  \u2022  Settings \u2192 Configure Capture Interval\n"
-            "     Adjust min/max polling interval (default: 3\u20134s).\n"
-            "  \u2022  Settings \u2192 Configure Sensitivity\n"
-            "     Tune similarity threshold and delta parameters.\n"
+            "     Default range is 3 to 6 seconds. Visual checks are optional.\n"
             "  \u2022  Settings \u2192 Configure Post-Processing\n"
-            "     Adjust dedup thresholds for the processed file.\n"
+            "     Adjust overlap and isolated border noise filtering.\n"
         ), "body")
 
         text_widget.insert(tk.END, "\nTips\n", "section")
@@ -1244,13 +1213,11 @@ capture. See Help → Privacy & Security for details.
                 self._stop_capture()
                 return
 
-            # Clean up global hotkeys
-            if keyboard is not None:
+            if self._hotkey is not None:
                 try:
-                    keyboard.unhook_all()
-                    self.logger.info("Global hotkeys cleaned up")
-                except Exception as e:
-                    self.logger.warning(f"Error cleaning up hotkeys: {e}")
+                    keyboard.remove_hotkey(self._hotkey)
+                except Exception:
+                    self.logger.warning("Error removing Ctrl+Q", exc_info=True)
 
             # Save current settings as last configuration
             self.settings.save_last_config()
@@ -1264,8 +1231,8 @@ capture. See Help → Privacy & Security for details.
             # Destroy main window
             self.root.destroy()
 
-        except Exception as e:
-            self.logger.error(f"Error during shutdown: {e}")
+        except Exception:
+            self.logger.exception("Error during shutdown")
             self.root.destroy()
     
     def run(self) -> None:
