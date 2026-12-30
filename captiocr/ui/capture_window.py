@@ -5,11 +5,12 @@ import tkinter as tk
 
 from ..config.constants import DEFAULT_CAPTURE_TRANSPARENCY
 from .base_window import BaseWindow
-from .widgets import ColorButton
+from .macos_widgets import HUD, HUD_BORDER, HUD_CONTROL, HUD_CONTROL_ACTIVE, Card, RoundedButton
+from .theme import native, ui_font
 
 
 class CaptureWindow(BaseWindow):
-    BORDER = 4
+    BORDER = native(6, 4)  # The macOS outline is measured in points and needs a larger drag target.
     LOCATE_MS = 2400
     OUTLINE = "#3478da"
 
@@ -33,7 +34,9 @@ class CaptureWindow(BaseWindow):
     def show(self):
         if not self._window_exists():
             self.create_window()
-            self.toolbar = tk.Toplevel(self.window, bg="#172943")
+            macos = sys.platform == "darwin"
+            surface = HUD if macos else "#172943"
+            self.toolbar = tk.Toplevel(self.window, bg="systemTransparent" if macos else surface)
             for window in (self.window, self.toolbar):
                 window.withdraw()
                 window.overrideredirect(True)
@@ -41,24 +44,34 @@ class CaptureWindow(BaseWindow):
             # The transparent center does not tint the captions.
             self.window.configure(cursor="fleur", highlightthickness=self.BORDER,
                                   highlightbackground=self.OUTLINE)
-            if sys.platform == "darwin":
+            if macos:
                 self.window.attributes("-transparent", True)
                 self.window.configure(bg="systemTransparent")
+                self.toolbar.attributes("-transparent", True)
+                self.controls = Card(self.toolbar, fill=HUD, border=HUD_BORDER, radius=11)
+                self.controls.pack(fill=tk.BOTH, expand=True)
             else:
                 self.window.configure(bg="#00ff01")
                 self.window.attributes("-transparentcolor", "#00ff01")
+                self.controls = self.toolbar
             self.set_transparency(self.transparency)
             self.toolbar.bind("<Enter>", self._toolbar_enter)
             self.toolbar.bind("<Leave>", self._toolbar_leave)
-            self._button("STOP", self.on_stop, "#ba303d")
-            self._button("Redraw", self.on_redraw, "#315175")
-            self.pause_button = self._button("Pause", self.on_pause, "#315175")
+            self._button("Stop" if macos else "STOP", self.on_stop, "#d93a36" if macos else "#ba303d")
+            neutral = HUD_CONTROL if macos else "#315175"
+            self._button("Redraw", self.on_redraw, neutral)
+            self.pause_button = self._button("Pause", self.on_pause, neutral)
             self.pause_button.config(width=7)
-            self.handle = tk.Label(self.toolbar, text="00:00:00", width=9, bg="#172943", fg="white",
-                                   font=("Segoe UI", 9), cursor="fleur", padx=10)
-            self.handle.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            self.handle = tk.Label(self.controls, text="00:00:00", width=9, bg=surface, fg="white",
+                                   font=ui_font(9), cursor="fleur", padx=10)
+            self.handle.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0) if macos else 0,
+                             pady=5 if macos else 0)
             # Windows passes clicks through the color-keyed center to the underlying app.
-            for target in (self.handle, self.window):
+            targets = [self.handle, self.window]
+            if macos:
+                targets.append(self.controls)
+            for target in targets:
+                target.first_click = True
                 target.bind("<ButtonPress-1>", self._start_drag)
                 target.bind("<B1-Motion>", self._drag_motion)
                 target.bind("<ButtonRelease-1>", self._end_drag)
@@ -109,9 +122,14 @@ class CaptureWindow(BaseWindow):
         self._apply_visibility()
 
     def _button(self, label, action, color):
-        button_type = ColorButton if sys.platform == "darwin" else tk.Button
-        button = button_type(self.toolbar, text=label, command=action, bg=color, fg="white",
-                           activebackground="#41628a", activeforeground="white", font=("Segoe UI", 9, "bold"),
+        if sys.platform == "darwin":
+            button = RoundedButton(self.controls, text=label, command=action, bg=color, fg="white",
+                                   activebackground=HUD_CONTROL_ACTIVE, font=ui_font(9), padx=10, pady=4, radius=6)
+            # The first button sits next to the rounded edge.
+            button.pack(side=tk.RIGHT, padx=(0, 6), pady=6)
+            return button
+        button = tk.Button(self.controls, text=label, command=action, bg=color, fg="white",
+                           activebackground="#41628a", activeforeground="white", font=ui_font(9, "bold"),
                            padx=9, pady=3, relief=tk.FLAT, cursor="hand2")
         button.pack(side=tk.RIGHT, padx=2, pady=2)
         return button

@@ -7,6 +7,8 @@ import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
 
+from .theme import MACOS, ui_font
+
 
 class DialogBase:
     """Base class for creating standardized dialog windows."""
@@ -75,7 +77,7 @@ class DialogBase:
         title_label = ttk.Label(
             frame,
             text=text,
-            font=("Arial", 12, "bold")
+            font=ui_font(12, "bold", family="Arial")
         )
         title_label.pack(pady=(0, 15))
         return title_label
@@ -118,15 +120,22 @@ class DialogBase:
             command=ok_callback if ok_callback else self.close_dialog,
             width=ok_width
         )
-        ok_button.pack(side=tk.LEFT, padx=(0, 10))
-        
         cancel_button = ttk.Button(
             button_frame,
             text=cancel_text,
             command=self.close_dialog,
             width=ok_width
         )
-        cancel_button.pack(side=tk.LEFT)
+        if MACOS:
+            # The default button sits at the trailing edge and answers to Return.
+            ok_button.configure(default="active")
+            ok_button.pack(side=tk.RIGHT)
+            cancel_button.pack(side=tk.RIGHT, padx=(0, 8))
+            self.dialog.bind("<Return>", lambda _event: ok_button.invoke())
+            self.dialog.bind("<Escape>", lambda _event: cancel_button.invoke())
+        else:
+            ok_button.pack(side=tk.LEFT, padx=(0, 10))
+            cancel_button.pack(side=tk.LEFT)
         
         return ok_button, cancel_button
     

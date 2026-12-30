@@ -43,8 +43,22 @@ from .dialogs import (
     PostProcessConfigDialog,
     SettingsDialog,
 )
+from .macos_widgets import Card, ClickForwarder, RoundedButton, SegmentedControl
 from .selection_window import SelectionWindow
-from .widgets import ColorButton
+from .theme import (
+    ACCENT,
+    ACCENT_ACTIVE,
+    CAPTION_INK,
+    DANGER,
+    DANGER_ACTIVE,
+    INK,
+    LINK,
+    MUTED,
+    START_LABEL,
+    SURFACE,
+    native,
+    ui_font,
+)
 
 keyboard = None
 if sys.platform == "win32":
@@ -80,6 +94,11 @@ class MainWindow:
         if sys.platform == "darwin":
             self.root.createcommand("tk::mac::Quit", self.on_closing)
             self.root.after(100, self._activate_macos)
+            self._click_forwarder = ClickForwarder(self.root)
+            try:
+                self._click_forwarder.install()
+            except ImportError as exc:
+                self.logger.warning("Clicks need CaptiOCR to be the active application: %s", exc)
         
         self.logger.info("Main window initialized")
 
@@ -264,8 +283,8 @@ class MainWindow:
 
         link = tk.Label(
             frame, text=url,
-            fg="#0066CC", cursor="hand2",
-            font=("Arial", 9, "underline")
+            fg=LINK, cursor=native("pointinghand", "hand2"),
+            font=ui_font(9, "underline", family="Arial")
         )
         link.pack(anchor=tk.W, pady=(4, 12))
         link.bind("<Button-1>", lambda _e: webbrowser.open(url))
@@ -384,16 +403,26 @@ class MainWindow:
     
     def _init_ui(self) -> None:
         """Initialize user interface."""
-        self.root.configure(bg="#f5f7fb")
+        self.root.configure(bg=SURFACE)
         self._create_menu()
-        self.main_frame = tk.Frame(self.root, bg="#f5f7fb", padx=18, pady=14)
+        self.main_frame = tk.Frame(self.root, bg=SURFACE, padx=18, pady=14)
         self.main_frame.pack(fill=tk.BOTH, expand=True)
-        self._create_widgets()
+        if sys.platform == "darwin":
+            self._create_macos_widgets()
+        else:
+            self._create_widgets()
+        self._show_interval_range()
 
     def _create_menu(self) -> None:
         """Create application menu."""
         menubar = tk.Menu(self.root)
-        self.root.config(menu=menubar)
+        macos = sys.platform == "darwin"
+        if macos:
+            # Tk merges this menu into the application menu, which already provides Quit.
+            app_menu = tk.Menu(menubar, name="apple", tearoff=0)
+            menubar.add_cascade(menu=app_menu)
+            app_menu.add_command(label=f"About {APP_NAME}", command=self._show_about)
+            app_menu.add_command(label="Check for Updates...", command=self._check_for_updates_manual)
         
         # File menu
         file_menu = self.file_menu = tk.Menu(menubar, tearoff=0)
@@ -405,8 +434,9 @@ class MainWindow:
         file_menu.add_command(label="Load Settings", command=self._load_settings_dialog)
         file_menu.add_separator()
         file_menu.add_command(label="Open Log Folder", command=self._open_log_folder)
-        file_menu.add_separator()
-        file_menu.add_command(label="Exit", command=self.on_closing)
+        if not macos:
+            file_menu.add_separator()
+            file_menu.add_command(label="Exit", command=self.on_closing)
         
         # Settings menu
         settings_menu = self.settings_menu = tk.Menu(menubar, tearoff=0)
@@ -442,16 +472,22 @@ class MainWindow:
         )
 
         # Help menu
+        if macos:
+            window_menu = tk.Menu(menubar, name="window", tearoff=0)
+            menubar.add_cascade(label="Window", menu=window_menu)
         help_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Help", menu=help_menu)
-        help_menu.add_command(label="Check for Updates...", command=self._check_for_updates_manual)
-        help_menu.add_separator()
-        help_menu.add_command(label="About", command=self._show_about)
+        if not macos:
+            help_menu.add_command(label="Check for Updates...", command=self._check_for_updates_manual)
+            help_menu.add_separator()
+            help_menu.add_command(label="About", command=self._show_about)
         help_menu.add_command(label="Instructions", command=self._show_instructions)
         help_menu.add_command(label="Privacy & Security", command=self._show_privacy_security)
+        # Aqua recognizes the application menu only if it exists when the menu bar is attached.
+        self.root.config(menu=menubar)
     
     def _create_widgets(self):
-        surface, ink, muted, accent = "#f5f7fb", "#172943", "#475e78", "#2159be"
+        surface, ink, muted, accent = SURFACE, INK, MUTED, ACCENT
         panel = self.main_frame
 
         def row(top=0):
@@ -460,7 +496,7 @@ class MainWindow:
             return frame
 
         def label(parent, title, size=9, color=muted, weight="normal", **kwargs):
-            return tk.Label(parent, text=title, bg=surface, fg=color, font=("Segoe UI", size, weight),
+            return tk.Label(parent, text=title, bg=surface, fg=color, font=ui_font(size, weight),
                             anchor="w", **kwargs)
 
         heading = row()
@@ -471,7 +507,7 @@ class MainWindow:
         label(fields, "Language", 10, ink).pack(side=tk.LEFT)
         self.lang_combo = ttk.Combobox(fields, textvariable=self.selected_lang, state="readonly",
                                        values=[lang[0] for lang in SUPPORTED_LANGUAGES], width=17,
-                                       font=("Segoe UI", 10))
+                                       font=ui_font(10))
         self.lang_combo.pack(side=tk.RIGHT, ipady=3)
         self.lang_combo.bind("<<ComboboxSelected>>", self._on_language_changed)
         modes = row(12)
@@ -481,26 +517,21 @@ class MainWindow:
                 modes, text=title, value=document, variable=self.use_document_mode,
                 command=self._on_document_mode_toggle, indicatoron=False, relief=tk.FLAT,
                 offrelief=tk.FLAT, fg=ink, bg="#e9edf4", activebackground="#dde9ff",
-                selectcolor="#bfd6ff", font=("Segoe UI", 10), pady=5, cursor="hand2",
+                selectcolor="#bfd6ff", font=ui_font(10), pady=5, cursor="hand2",
             )
             button.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=1)
             self.mode_buttons.append(button)
 
         self.actions = row(12)
-        button_type = ColorButton if sys.platform == "darwin" else tk.Button
-        self.start_button = button_type(
-            self.actions, text="Start capture", command=self._toggle_capture,
-            bg=accent, activebackground="#184596", fg="white", activeforeground="white",
-            relief=tk.FLAT, font=("Segoe UI", 11, "bold"), pady=7, cursor="hand2"
+        self.start_button = tk.Button(
+            self.actions, text=START_LABEL, command=self._toggle_capture,
+            bg=accent, activebackground=ACCENT_ACTIVE, fg="white", activeforeground="white",
+            relief=tk.FLAT, font=ui_font(11, "bold"), pady=7, cursor="hand2"
         )
         self.start_button.pack(side=tk.RIGHT, fill=tk.X, expand=True)
-        session_button = ColorButton if sys.platform == "darwin" else ttk.Button
-        self.pause_button = session_button(self.actions, text="Pause", width=7, command=self._toggle_pause)
-        self.redraw_button = session_button(self.actions, text="Redraw", width=7, command=self._redraw)
-        self.locate_button = session_button(self.actions, text="Locate", width=7, command=self._locate)
-        if sys.platform == "darwin":
-            for button in (self.pause_button, self.redraw_button, self.locate_button):
-                button.configure(padx=4, relief=tk.FLAT, bg="#e9edf4", fg=ink)
+        self.pause_button = ttk.Button(self.actions, text="Pause", width=7, command=self._toggle_pause)
+        self.redraw_button = ttk.Button(self.actions, text="Redraw", width=7, command=self._redraw)
+        self.locate_button = ttk.Button(self.actions, text="Locate", width=7, command=self._locate)
         preview = row(14)
         label(preview, "Live preview", 10, ink, "bold").pack(side=tk.LEFT)
         self.timer_label = label(preview, "", 9, accent)
@@ -510,18 +541,87 @@ class MainWindow:
         footer = tk.Frame(panel, bg=surface)
         footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
         label(footer, "", textvariable=self.interval_status_var).pack(side=tk.LEFT)
-        button_type(footer, text="Open captures", command=self._open_captures_folder, relief=tk.FLAT,
-                  font=("Segoe UI", 9, "bold"), fg=accent, bg=surface, cursor="hand2").pack(side=tk.RIGHT)
+        tk.Button(footer, text="Open captures", command=self._open_captures_folder, relief=tk.FLAT,
+                  font=ui_font(9, "bold"), fg=accent, bg=surface, cursor="hand2").pack(side=tk.RIGHT)
         self.captured_text_display = tk.Label(
             panel, text="Your latest caption will appear here.", anchor="nw", justify=tk.LEFT,
-            font=("Segoe UI", 10), fg=muted, bg="white", height=4, width=1, padx=10, pady=9,
+            font=ui_font(10), fg=muted, bg="white", height=4, width=1, padx=10, pady=9,
             highlightthickness=1, highlightbackground="#d9e1ef"
         )
         self.captured_text_display.pack(fill=tk.BOTH, expand=True, pady=(5, 0))
         self.captured_text_display.bind(
             "<Configure>", lambda e: self.captured_text_display.configure(wraplength=max(50, e.width - 24))
         )
-        self._show_interval_range()
+
+    def _create_macos_widgets(self):
+        """Build the Aqua layout: a settings group, the main action and the live preview."""
+        panel = self.main_frame
+
+        def label(parent, title="", size=10, color=INK, *style, **kwargs):
+            return tk.Label(parent, text=title, bg=getattr(parent, "fill", SURFACE), fg=color,
+                            font=ui_font(size, *style), anchor="w", **kwargs)
+
+        # Aqua paints the window color around the pop-up button, so the group uses it too.
+        group = Card(panel, fill=SURFACE)
+        group.pack(fill=tk.X)
+
+        def setting(title, last=False):
+            line = tk.Frame(group, bg=group.fill, height=40)
+            line.fill = group.fill
+            line.pack(fill=tk.X, padx=12, pady=(1, 1))
+            line.pack_propagate(False)
+            label(line, title).pack(side=tk.LEFT)
+            if not last:
+                tk.Frame(group, bg="systemSeparatorColor", height=1).pack(fill=tk.X, padx=12)
+            return line
+
+        language = setting("Language")
+        self.lang_combo = ttk.OptionMenu(
+            language, self.selected_lang, self.selected_lang.get(),
+            *(lang[0] for lang in SUPPORTED_LANGUAGES), command=self._on_language_changed,
+        )
+        self.lang_combo.pack(side=tk.RIGHT)
+        mode = SegmentedControl(setting("Mode"), (("Captions", False), ("Document", True)),
+                                self.use_document_mode, self._on_document_mode_toggle)
+        mode.pack(side=tk.RIGHT)
+        self.mode_buttons = [mode]
+        label(setting("Interval", last=True), color=MUTED, textvariable=self.interval_status_var).pack(side=tk.RIGHT)
+
+        self.actions = tk.Frame(panel, bg=SURFACE)
+        self.actions.pack(fill=tk.X, pady=(14, 0))
+        self.start_button = RoundedButton(
+            self.actions, text=START_LABEL, command=self._toggle_capture, bg=ACCENT,
+            activebackground=ACCENT_ACTIVE, fg="white", font=ui_font(10, "bold"), pady=8, radius=8,
+        )
+        self.start_button.pack(side=tk.RIGHT, fill=tk.X, expand=True)
+        self.pause_button = RoundedButton(self.actions, text="Pause", width=6, command=self._toggle_pause)
+        self.redraw_button = RoundedButton(self.actions, text="Redraw", width=6, command=self._redraw)
+        self.locate_button = RoundedButton(self.actions, text="Locate", width=6, command=self._locate)
+
+        heading = tk.Frame(panel, bg=SURFACE)
+        heading.pack(fill=tk.X, pady=(16, 6))
+        label(heading, "Live Preview", 10, INK, "bold").pack(side=tk.LEFT)
+        self.timer_label = label(heading, size=9, color=MUTED)
+        self.timer_label.pack(side=tk.RIGHT)
+        self.quality_label = label(heading, size=9, color=MUTED)
+        self.quality_label.pack(side=tk.RIGHT, padx=8)
+
+        footer = tk.Frame(panel, bg=SURFACE)
+        footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))
+        ttk.Button(footer, text="Open Captures", command=self._open_captures_folder).pack(side=tk.RIGHT)
+        label(footer, size=9, color=MUTED, textvariable=self.status_var, justify=tk.LEFT,
+              wraplength=220).pack(side=tk.LEFT)
+
+        preview = Card(panel, fill="systemTextBackgroundColor", height=120)
+        preview.pack(fill=tk.BOTH, expand=True)
+        self.captured_text_display = label(
+            preview, "Your latest caption will appear here.", color=MUTED, justify=tk.LEFT, height=4, width=1
+        )
+        self.captured_text_display.configure(anchor="nw")
+        self.captured_text_display.pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
+        self.captured_text_display.bind(
+            "<Configure>", lambda e: self.captured_text_display.configure(wraplength=max(50, e.width - 4))
+        )
 
     def _show_interval_range(self):
         cfg = self.capture_config
@@ -530,7 +630,7 @@ class MainWindow:
 
     def _session_controls(self, active):
         state = tk.DISABLED if active else tk.NORMAL
-        self.lang_combo.config(state=tk.DISABLED if active else "readonly")
+        self.lang_combo.config(state=tk.DISABLED if active else native(tk.NORMAL, "readonly"))
         for button in self.mode_buttons:
             button.config(state=state)
         self.file_menu.entryconfig("Load Settings", state=state)
@@ -541,7 +641,7 @@ class MainWindow:
             self.pause_button.pack(side=tk.LEFT, padx=(0, 6), fill=tk.Y)
             self.redraw_button.pack(side=tk.LEFT, padx=(0, 6), fill=tk.Y)
             self.locate_button.pack(side=tk.LEFT, padx=(0, 6), fill=tk.Y)
-            self.start_button.config(text="Stop", bg="#ba303d", activebackground="#942636")
+            self.start_button.config(text="Stop", bg=DANGER, activebackground=DANGER_ACTIVE)
         else:
             self._paused = False
             self.pause_button.config(text="Pause")
@@ -550,7 +650,7 @@ class MainWindow:
             self.quality_label.config(text="")
             self.redraw_button.pack_forget()
             self.locate_button.pack_forget()
-            self.start_button.config(text="Start capture", bg="#2159be", activebackground="#184596", state=tk.NORMAL)
+            self.start_button.config(text=START_LABEL, bg=ACCENT, activebackground=ACCENT_ACTIVE, state=tk.NORMAL)
             self._show_interval_range()
 
     def _configure_window(self):
@@ -791,7 +891,7 @@ class MainWindow:
         if self.capture_config.visual_polling:
             self._show_interval_range()
         else:
-            self.interval_status_var.set(f"Interval: {self.capture_config.current_interval:.1f}s")
+            self.interval_status_var.set(native("{:.1f} s", "Interval: {:.1f}s").format(self.capture_config.current_interval))
         self._poll_id = self.root.after(100, self._poll_capture)
 
     def _stop_capture(self):
@@ -896,7 +996,7 @@ class MainWindow:
         while not self._updates.empty():
             self._updates.get_nowait()
         self._session_controls(False)
-        self.captured_text_display.config(text="Your latest caption will appear here.", foreground="#475e78")
+        self.captured_text_display.config(text="Your latest caption will appear here.", foreground=MUTED)
 
     def _on_capture_window_moved(self, new_area: tuple) -> None:
         """Handle capture window movement."""
@@ -908,7 +1008,7 @@ class MainWindow:
         display_text = text if len(text) <= 135 else "…" + text[-134:]
         self.captured_text_display.config(
             text=display_text,
-            foreground='black'
+            foreground=CAPTION_INK
         )
     
     def _on_document_mode_toggle(self) -> None:
@@ -1108,6 +1208,9 @@ See Help → Privacy & Security for details.
         dialog.geometry(f"{width}x{height}+{x}+{y}")
         dialog.minsize(480, 500)
 
+        # Packed first so the text cannot push it out of the window.
+        ttk.Button(dialog, text="Close", command=dialog.destroy).pack(side=tk.BOTTOM, pady=(4, 12))
+
         # Main frame
         frame = ttk.Frame(dialog, padding="16")
         frame.pack(fill=tk.BOTH, expand=True)
@@ -1117,7 +1220,7 @@ See Help → Privacy & Security for details.
             wrap=tk.WORD,
             width=60,
             height=30,
-            font=("Segoe UI", 10),
+            font=ui_font(10),
             padx=12,
             pady=8,
             spacing1=2,
@@ -1132,11 +1235,11 @@ See Help → Privacy & Security for details.
         text_widget.config(yscrollcommand=scrollbar.set)
 
         # Configure text tags for formatting
-        text_widget.tag_configure("heading", font=("Segoe UI", 13, "bold"), spacing1=10, spacing3=4)
-        text_widget.tag_configure("section", font=("Segoe UI", 11, "bold"), spacing1=12, spacing3=2)
-        text_widget.tag_configure("body", font=("Segoe UI", 10), spacing1=1, spacing3=1)
-        text_widget.tag_configure("shortcut", font=("Consolas", 10), foreground="#0066CC")
-        text_widget.tag_configure("tip", font=("Segoe UI", 10, "italic"), foreground="#666666")
+        text_widget.tag_configure("heading", font=ui_font(13, "bold"), spacing1=10, spacing3=4)
+        text_widget.tag_configure("section", font=ui_font(11, "bold"), spacing1=12, spacing3=2)
+        text_widget.tag_configure("body", font=ui_font(10), spacing1=1, spacing3=1)
+        text_widget.tag_configure("shortcut", font=native(("Menlo", 12), ("Consolas", 10)), foreground=LINK)
+        text_widget.tag_configure("tip", font=ui_font(10, "italic"), foreground=native(MUTED, "#666666"))
 
         # Insert formatted content
         text_widget.insert(tk.END, "CaptiOCR Instructions\n", "heading")
@@ -1195,12 +1298,6 @@ See Help → Privacy & Security for details.
         ), "tip")
 
         text_widget.config(state=tk.DISABLED)
-
-        ttk.Button(
-            dialog,
-            text="Close",
-            command=dialog.destroy
-        ).pack(pady=(4, 12))
     
     def on_closing(self) -> None:
         """Handle window closing."""
@@ -1229,6 +1326,8 @@ See Help → Privacy & Security for details.
                 self.capture_window.destroy()
 
             # Destroy main window
+            if sys.platform == "darwin":
+                self._click_forwarder.remove()
             self.root.destroy()
 
         except Exception:

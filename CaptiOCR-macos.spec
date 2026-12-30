@@ -88,6 +88,8 @@ a = Analysis(
         'captiocr.ui.dialogs',
         'captiocr.ui.dialog_base',
         'captiocr.ui.widgets',
+        'captiocr.ui.macos_widgets',
+        'captiocr.ui.theme',
         # macOS app activation (optional; imported in a try/except)
         'AppKit',
     ],

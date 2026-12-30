@@ -1,10 +1,13 @@
 """
 Selection window for choosing capture area.
 """
+import sys
 import tkinter as tk
 from collections.abc import Callable
 
 from .base_window import BaseWindow
+from .macos_widgets import HUD, HUD_BORDER, HUD_CONTROL, HUD_CONTROL_ACTIVE, Card, RoundedButton
+from .theme import ACCENT, ACCENT_ACTIVE, native, ui_font
 from .widgets import ColorButton
 from ..config.constants import SELECTION_WINDOW_ALPHA, SELECTION_WINDOW_COLOR, MIN_CAPTURE_AREA_SIZE
 
@@ -122,6 +125,10 @@ class SelectionWindow(BaseWindow):
     
     def _add_instructions(self) -> None:
         """Add instruction text to the window."""
+        if sys.platform == "darwin" and self.monitor_manager:
+            self._add_macos_instructions()
+            return
+
         instructions = """Click and drag to select capture area.
 Press ESC or right-click to cancel.
 Press Enter or double-click to confirm selection."""
@@ -199,6 +206,38 @@ Press Enter or double-click to confirm selection."""
             )
             confirm_button.place(relx=0.85, rely=0.05, anchor=tk.NE)
     
+    def _add_macos_instructions(self) -> None:
+        """
+        Show a dark panel on every display and the actions on the primary one.
+
+        The panels are separate windows, so the dimmed overlay does not fade them.
+        """
+        primary = self.monitor_manager.get_primary_monitor()
+        for monitor in self.monitor_manager.monitors:
+            window = tk.Toplevel(self.window, bg="systemTransparent")
+            window.overrideredirect(True)
+            window.attributes("-transparent", True)
+            window.attributes("-topmost", True)
+            panel = Card(window, fill=HUD, border=HUD_BORDER, radius=12)
+            panel.pack()
+            tk.Label(panel, text="Drag to select the capture area", bg=HUD, fg="white",
+                     font=ui_font(11, "bold")).pack(padx=20, pady=(12, 0))
+            tk.Label(panel, text="Return or double-click to confirm · Esc or right-click to cancel",
+                     bg=HUD, fg="white", font=ui_font(9)).pack(padx=20, pady=(2, 12))
+            if monitor is primary:
+                buttons = tk.Frame(panel, bg=HUD)
+                buttons.pack(pady=(0, 12))
+                RoundedButton(buttons, text="Cancel", command=self._on_cancel, width=9, bg=HUD_CONTROL,
+                              activebackground=HUD_CONTROL_ACTIVE, fg="white").pack(side=tk.LEFT, padx=4)
+                RoundedButton(buttons, text="Confirm", command=self._on_confirm, width=9, bg=ACCENT,
+                              activebackground=ACCENT_ACTIVE, fg="white").pack(side=tk.LEFT, padx=4)
+            window.update_idletasks()
+            x = monitor.x + (monitor.width - window.winfo_reqwidth()) // 2
+            # Captions usually sit at the bottom, so keep that part of the display free.
+            window.geometry(f"+{x}+{monitor.y + 60}")
+            # A transient is a native child window, so clicks on the overlay cannot cover it.
+            window.transient(self.window)
+
     def _on_mouse_down(self, event) -> None:
         """Handle mouse button press."""
         # Convert canvas coordinates to screen coordinates  
@@ -215,7 +254,7 @@ Press Enter or double-click to confirm selection."""
         # Create new rectangle (use canvas coordinates for drawing)
         self.rect_id = self.canvas.create_rectangle(
             event.x, event.y, event.x, event.y,
-            outline='red', width=2, tags="selection"
+            outline=native(ACCENT, 'red'), width=2, tags="selection"
         )
         
         # Log which monitor the selection started on
@@ -243,7 +282,7 @@ Press Enter or double-click to confirm selection."""
             # Add fill for better visibility
             self.canvas.itemconfig(
                 self.rect_id,
-                fill='red', stipple='gray50'
+                fill=native(ACCENT, 'red'), stipple='gray50'
             )
     
     def _on_mouse_up(self, event) -> None:
@@ -270,7 +309,7 @@ Press Enter or double-click to confirm selection."""
             # Update rectangle appearance
             self.canvas.itemconfig(
                 self.rect_id,
-                outline='green', width=3
+                outline=native(ACCENT, 'green'), width=3
             )
 
             # Store selection in screen coordinates
@@ -328,7 +367,7 @@ Press Enter or double-click to confirm selection."""
             self.canvas.delete("error")
             self.canvas.create_text(
                 center_x - self.virtual_bounds[0], center_y - self.virtual_bounds[1],
-                text=error, fill="white", font=("Segoe UI", 13, "bold"), tags="error"
+                text=error, fill="white", font=ui_font(13, "bold"), tags="error"
             )
             if self._error_id is not None:
                 self.window.after_cancel(self._error_id)

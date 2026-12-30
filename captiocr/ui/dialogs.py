@@ -10,6 +10,7 @@ from ..models.capture_config import CaptureConfig
 from ..utils.language_manager import LanguageManager
 from .base_window import BaseWindow
 from .dialog_base import DialogBase
+from .theme import MACOS, MUTED, native, ui_font
 
 
 class SettingsDialog(DialogBase):
@@ -364,7 +365,7 @@ class PostProcessConfigDialog(DialogBase):
         ttk.Label(
             frame,
             text="Adjust how processed files deduplicate and filter captured text.",
-            font=("Arial", 9), foreground="gray"
+            font=ui_font(9, family="Arial"), foreground=native(MUTED, "gray")
         ).pack(pady=(0, 15))
 
         # --- Emit Score Threshold ---
@@ -374,12 +375,12 @@ class PostProcessConfigDialog(DialogBase):
         self.emit_score_var = tk.IntVar(value=round(self.capture_config.post_process_emit_score_threshold * 10))
         ttk.Spinbox(row1, from_=5, to=50, increment=5, textvariable=self.emit_score_var,
                     width=10).pack(side=tk.LEFT, padx=5)
-        ttk.Label(row1, text="× 0.1 (20 = 2.0)", font=("Arial", 8),
-                  foreground="gray").pack(side=tk.LEFT, padx=5)
+        ttk.Label(row1, text="× 0.1 (20 = 2.0)", font=ui_font(8, family="Arial"),
+                  foreground=native(MUTED, "gray")).pack(side=tk.LEFT, padx=5)
         ttk.Label(
             frame,
             text="   Only affects isolated border noise. Words are always retained.",
-            font=("Arial", 8), foreground="#555", justify=tk.LEFT
+            font=ui_font(8, family="Arial"), foreground=native(MUTED, "#555"), justify=tk.LEFT
         ).pack(anchor='w', pady=(0, 6))
 
         # --- Frequency Window ---
@@ -390,12 +391,12 @@ class PostProcessConfigDialog(DialogBase):
             value=self.capture_config.post_process_freq_window_size)
         ttk.Spinbox(row2, from_=10, to=60, increment=5,
                     textvariable=self.freq_window_var, width=10).pack(side=tk.LEFT, padx=5)
-        ttk.Label(row2, text="recent frames for IDF", font=("Arial", 8),
-                  foreground="gray").pack(side=tk.LEFT, padx=5)
+        ttk.Label(row2, text="recent frames for IDF", font=ui_font(8, family="Arial"),
+                  foreground=native(MUTED, "gray")).pack(side=tk.LEFT, padx=5)
         ttk.Label(
             frame,
             text="   Frames tracked to score word rarity. Longer = slower adaptation.",
-            font=("Arial", 8), foreground="#555", justify=tk.LEFT
+            font=ui_font(8, family="Arial"), foreground=native(MUTED, "#555"), justify=tk.LEFT
         ).pack(anchor='w', pady=(0, 6))
 
         # --- Frame Voting Window ---
@@ -406,12 +407,12 @@ class PostProcessConfigDialog(DialogBase):
             value=self.capture_config.post_process_frame_window)
         ttk.Spinbox(row3, from_=2, to=5, increment=1,
                     textvariable=self.frame_window_var, width=10).pack(side=tk.LEFT, padx=5)
-        ttk.Label(row3, text="consecutive frames", font=("Arial", 8),
-                  foreground="gray").pack(side=tk.LEFT, padx=5)
+        ttk.Label(row3, text="consecutive frames", font=ui_font(8, family="Arial"),
+                  foreground=native(MUTED, "gray")).pack(side=tk.LEFT, padx=5)
         ttk.Label(
             frame,
             text="   ROVER votes new tokens across this many frames for temporal confirmation.",
-            font=("Arial", 8), foreground="#555", justify=tk.LEFT
+            font=ui_font(8, family="Arial"), foreground=native(MUTED, "#555"), justify=tk.LEFT
         ).pack(anchor='w', pady=(0, 6))
 
         # --- Min Sentence Words ---
@@ -422,12 +423,12 @@ class PostProcessConfigDialog(DialogBase):
             value=self.capture_config.post_process_min_sentence_words)
         ttk.Spinbox(row4, from_=1, to=5, increment=1,
                     textvariable=self.min_words_var, width=10).pack(side=tk.LEFT, padx=5)
-        ttk.Label(row4, text="minimum overlap", font=("Arial", 8),
-                  foreground="gray").pack(side=tk.LEFT, padx=5)
+        ttk.Label(row4, text="minimum overlap", font=ui_font(8, family="Arial"),
+                  foreground=native(MUTED, "gray")).pack(side=tk.LEFT, padx=5)
         ttk.Label(
             frame,
             text="   Longer matches reduce accidental merges. Short replies are preserved.",
-            font=("Arial", 8), foreground="#555", justify=tk.LEFT
+            font=ui_font(8, family="Arial"), foreground=native(MUTED, "#555"), justify=tk.LEFT
         ).pack(anchor='w', pady=(0, 6))
 
         # --- Separator and tip ---
@@ -436,7 +437,7 @@ class PostProcessConfigDialog(DialogBase):
             frame,
             text="Tip: These settings affect only post-processing of saved capture files.\n"
                  "They do not change live capture behavior.",
-            font=("Arial", 9), foreground="#0066cc", justify=tk.CENTER
+            font=ui_font(9, family="Arial"), foreground=native(MUTED, "#0066cc"), justify=tk.CENTER
         ).pack(pady=8)
 
         # --- Buttons ---
@@ -446,6 +447,9 @@ class PostProcessConfigDialog(DialogBase):
         ttk.Frame(btn_frame).pack(side=tk.LEFT, expand=True)
         self.add_ok_cancel_buttons(btn_frame, ok_text="Save",
                                    ok_callback=self._on_save, ok_width=12)
+        if MACOS:
+            self.dialog.update_idletasks()
+            self.dialog.geometry("")
 
     def _on_reset(self) -> None:
         """Reset all values to defaults."""

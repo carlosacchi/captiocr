@@ -71,9 +71,9 @@ When running from source, ensure you have:
 
 ---
 
-## macOS 0.24.2
+## macOS 0.24.3
 
-The macOS package is `CaptiOCR-v0.24.2-macos-arm64.dmg` (release tag `macos-v0.24.2`).
+The macOS package is `CaptiOCR-v0.24.3-macos-arm64.dmg` (release tag `macos-v0.24.3`).
 The app bundles Python and Tesseract; Homebrew is not required for the DMG.
 Move the app to Applications before granting Screen Recording permission.
 

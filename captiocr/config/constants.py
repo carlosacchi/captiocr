@@ -38,8 +38,8 @@ else:
     TESSDATA_PREFIX = '/usr/share/tessdata'
 
 # Window Configuration
-MAIN_WINDOW_WIDTH = 352
-MAIN_WINDOW_HEIGHT = 420
+MAIN_WINDOW_WIDTH = 400 if sys.platform == 'darwin' else 352
+MAIN_WINDOW_HEIGHT = 480 if sys.platform == 'darwin' else 420
 
 # Capture Configuration
 DEFAULT_MIN_CAPTURE_INTERVAL = 3.0  # seconds

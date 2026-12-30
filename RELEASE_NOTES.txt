@@ -1,13 +1,10 @@
-CaptiOCR macOS 0.24.2
+CaptiOCR macOS 0.24.3
 
-- New compact interface with live preview, active timer and OCR confidence.
-- Pause and resume in one file. Redraw the selection or drag the outline
-  without saving a stale frame. Locate highlights the controls for 2.4 seconds.
-- Adjust transparency during capture and optionally reveal the toolbar on
-  hover. Save the choice per profile.
-- Reconstruct progressive captions and corrections, recognize recurring
-  speaker headings and mark possibly clipped lines with [?]. Verify against RAW.
-- Optionally skip OCR on unchanged pixels. Reprocess RAW with recorded or
-  current settings without overwriting files. Compare transcripts locally.
-- Preserve native Retina capture, Screen Recording permission checks and
-  in-app Ctrl+Q. Secondary display support is experimental.
+- New macOS look with the system font, native pop-up menu and rounded controls.
+  It follows the light or dark appearance and the system accent color.
+- Capture controls and area selection use dark floating panels. The selection
+  panel sits at the top, clear of captions at the bottom of the display.
+- Stop, Pause, Redraw and dragging respond to the first click while another
+  application is active. Drag the area from the toolbar background as well.
+- Dialogs put the default button on the right. Return confirms, Esc cancels.
+- About and Check for Updates moved to the application menu.
