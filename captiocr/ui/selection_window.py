@@ -6,7 +6,7 @@ import tkinter as tk
 from collections.abc import Callable
 
 from .base_window import BaseWindow
-from .macos_widgets import HUD, HUD_BORDER, HUD_CONTROL, HUD_CONTROL_ACTIVE, Card, RoundedButton
+from .macos_widgets import HUD, HUD_BORDER, HUD_CONTROL, HUD_CONTROL_ACTIVE, Card, RoundedButton, accept_first_click
 from .theme import ACCENT, ACCENT_ACTIVE, native, ui_font
 from .widgets import ColorButton
 from ..config.constants import SELECTION_WINDOW_ALPHA, SELECTION_WINDOW_COLOR, MIN_CAPTURE_AREA_SIZE
@@ -85,6 +85,8 @@ class SelectionWindow(BaseWindow):
         )
         self.canvas.pack(fill=tk.BOTH, expand=True)
         
+        if sys.platform == "darwin":
+            accept_first_click(self.canvas)
         # Bind mouse events
         self.canvas.bind('<ButtonPress-1>', self._on_mouse_down)
         self.canvas.bind('<B1-Motion>', self._on_mouse_drag)
@@ -100,7 +102,8 @@ class SelectionWindow(BaseWindow):
 
         # Double-click confirms — needed on macOS where borderless
         # (overrideredirect) windows may not receive keyboard events
-        self.canvas.bind('<Double-Button-1>', self._on_confirm)
+        double_click = '<<DoubleClick>>' if sys.platform == "darwin" else '<Double-Button-1>'
+        self.canvas.bind(double_click, self._on_confirm)
         
         # Add instructions
         self._add_instructions()

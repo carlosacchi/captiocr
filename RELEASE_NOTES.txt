@@ -1,10 +1,14 @@
-CaptiOCR macOS 0.24.3
+CaptiOCR macOS 0.24.4
 
-- New macOS look with the system font, native pop-up menu and rounded controls.
-  It follows the light or dark appearance and the system accent color.
-- Capture controls and area selection use dark floating panels. The selection
-  panel sits at the top, clear of captions at the bottom of the display.
-- Stop, Pause, Redraw and dragging respond to the first click while another
-  application is active. Drag the area from the toolbar background as well.
-- Dialogs put the default button on the right. Return confirms, Esc cancels.
-- About and Check for Updates moved to the application menu.
+- Fix Stop, Locate and the other main window buttons, which could stop
+  responding after using the floating capture toolbar.
+- Fix drags of the capture area that were sometimes ignored. The area now
+  slides along the edge of the display instead of getting stuck.
+- Drawing the selection and confirming it with a double-click use the same
+  more reliable mouse handling.
+
+New in 0.24.3: a native macOS look with light and dark appearance.
+
+If macOS keeps asking for Screen Recording permission after an update, quit
+CaptiOCR, remove it from System Settings > Privacy & Security > Screen & System
+Audio Recording, then open it again and allow access.

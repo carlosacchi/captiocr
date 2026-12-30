@@ -5,7 +5,7 @@ import tkinter as tk
 
 from ..config.constants import DEFAULT_CAPTURE_TRANSPARENCY
 from .base_window import BaseWindow
-from .macos_widgets import HUD, HUD_BORDER, HUD_CONTROL, HUD_CONTROL_ACTIVE, Card, RoundedButton
+from .macos_widgets import HUD, HUD_BORDER, HUD_CONTROL, HUD_CONTROL_ACTIVE, Card, RoundedButton, accept_first_click
 from .theme import native, ui_font
 
 
@@ -71,7 +71,8 @@ class CaptureWindow(BaseWindow):
             if macos:
                 targets.append(self.controls)
             for target in targets:
-                target.first_click = True
+                if macos:
+                    accept_first_click(target)
                 target.bind("<ButtonPress-1>", self._start_drag)
                 target.bind("<B1-Motion>", self._drag_motion)
                 target.bind("<ButtonRelease-1>", self._end_drag)
@@ -170,10 +171,14 @@ class CaptureWindow(BaseWindow):
             return
         start_x, start_y, (x, y, right, bottom) = self._drag
         dx, dy = event.x_root - start_x, event.y_root - start_y
-        candidate = (x + dx, y + dy, right + dx, bottom + dy)
-        if self.monitors.validate_capture_area(candidate):
-            self.capture_area = candidate
-            self._place(candidate)
+        # Slide along a display edge instead of stopping when only one direction is blocked.
+        current_x, current_y = self.capture_area[0] - x, self.capture_area[1] - y
+        for mx, my in ((dx, dy), (dx, current_y), (current_x, dy)):
+            candidate = (x + mx, y + my, right + mx, bottom + my)
+            if self.monitors.validate_capture_area(candidate):
+                self.capture_area = candidate
+                self._place(candidate)
+                return
 
     def _end_drag(self, event):
         if self._drag:

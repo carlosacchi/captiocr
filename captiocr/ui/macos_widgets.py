@@ -35,13 +35,33 @@ def rounded_rect(canvas, x1, y1, x2, y2, radius, color):
     )
 
 
+FORWARDED = "CaptiOCRForwarded"
+
+
+def accept_first_click(widget):
+    """
+    Let ClickForwarder be the only source of left button events for this widget.
+
+    Bind <<DoubleClick>> instead of <Double-Button-1>, which Tk cannot tell apart here
+    because it also counts the copies that are filtered out.
+    """
+    widget.first_click = True
+    # Without an installed forwarder the tag has no bindings and Tk events work as usual.
+    widget.bindtags((FORWARDED, *widget.bindtags()))
+
+
 class ClickForwarder:
     """
-    Deliver clicks that Tk drops while another application is active.
+    Deliver clicks that Tk drops or sends to the wrong window.
 
-    Tk on macOS ignores the press that activates the application, so a drag never
-    starts and a button needs several clicks. An AppKit monitor sees every event.
-    Widgets opt in with ``first_click = True`` and must ignore a stray release.
+    Tk on macOS can ignore the press that activates the application, or deliver a
+    press without the motion and release that follow. After a click on the borderless
+    capture toolbar it can also keep sending presses there, which leaves the main
+    window dead. An AppKit monitor sees every event and its window.
+
+    Widgets passed to accept_first_click() receive only the events forwarded here, so
+    nothing is lost, repeated or late. Other widgets keep the Tk events, except for a
+    press that Tk sent to the wrong window.
 
     The monitor runs while tkinter has released the interpreter lock, where any Tk
     call aborts the process. It only queues the event and wakes Tk through a pipe.
@@ -59,6 +79,7 @@ class ClickForwarder:
     def install(self):
         """Start monitoring. Raises ImportError when PyObjC is unavailable."""
         from AppKit import (
+            NSApp,
             NSEvent,
             NSEventMaskLeftMouseDown,
             NSEventMaskLeftMouseDragged,
@@ -68,11 +89,15 @@ class ClickForwarder:
 
         def monitor(event):
             window = event.window()
-            if window is not None:
+            # Native alerts block the other windows, so they must stay blocked here.
+            if window is not None and NSApp().modalWindow() is None:
                 point = window.convertPointToScreen_(event.locationInWindow())
                 # AppKit counts from the bottom of the primary display, Tk from its top.
                 height = NSScreen.screens()[0].frame().size.height
-                self._events.append((event.type(), int(point.x), int(height - point.y), time.monotonic()))
+                frame = window.frame()
+                edges = (frame.origin.x, frame.origin.x + frame.size.width, height - frame.origin.y)
+                self._events.append((event.type(), int(point.x), int(height - point.y), time.monotonic(), edges,
+                                     event.clickCount()))
                 try:
                     os.write(self._pipe[1], b"x")
                 except BlockingIOError:
@@ -84,6 +109,8 @@ class ClickForwarder:
             os.set_blocking(descriptor, False)
         self._root.tk.createfilehandler(self._pipe[0], tk.READABLE, self._wake)
         self._root.bind_all("<ButtonPress-1>", self._on_tk_press, add="+")
+        for sequence in ("<ButtonPress-1>", "<B1-Motion>", "<ButtonRelease-1>"):
+            self._root.bind_class(FORWARDED, sequence, self._filter)
         mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
         self._monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(mask, monitor)
 
@@ -96,43 +123,99 @@ class ClickForwarder:
             for descriptor in self._pipe:
                 os.close(descriptor)
 
-    def _on_tk_press(self, _event):
+    def _on_tk_press(self, event):
         if not self._forwarding:
-            self._tk_presses.append(time.monotonic())
+            self._tk_presses.append((time.monotonic(), event.widget))
+
+    def _filter(self, event):
+        """Block the Tk copy of an event on widgets that rely on forwarded ones."""
+        if not self._forwarding:
+            if event.type is tk.EventType.ButtonPress:
+                self._on_tk_press(event)
+            return "break"
+        if event.type is not tk.EventType.ButtonPress:
+            # The handler may open a dialog, whose own events are not forwarded copies.
+            self._forwarding = False
+        return None
 
     def _wake(self, descriptor, _mask):
         os.read(descriptor, 4096)
         while self._events:
             self._forward(*self._events.popleft())
 
-    def _tk_delivered(self, since):
+    def _tk_receiver(self, since):
         """Tk runs its own copy of a press after the monitor and before the wake-up."""
-        while self._tk_presses and self._tk_presses[0] < since:
+        while self._tk_presses and self._tk_presses[0][0] < since:
             self._tk_presses.popleft()
-        if self._tk_presses:
-            self._tk_presses.popleft()
-            return True
-        return False
+        return self._tk_presses.popleft()[1] if self._tk_presses else None
 
-    def _forward(self, kind, x, y, when):
+    def _widget_at(self, x, y, edges):
+        """Find the widget in the clicked native window, whatever Tk believes is on top."""
+        pending = [self._root]
+        while pending:
+            widget = pending.pop()
+            children = widget.winfo_children()
+            pending.extend(children)
+            if widget is not widget.winfo_toplevel() or not widget.winfo_viewable():
+                continue
+            left, bottom = widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height()
+            found = (left, left + widget.winfo_width(), bottom)
+            # The title bar makes only the top edge differ from the native frame.
+            if all(abs(ours - native) <= 1 for ours, native in zip(found, edges)):
+                return self._deepest(widget, x, y)
+        return None
+
+    @staticmethod
+    def _deepest(widget, x, y):
+        while True:
+            for child in reversed(widget.winfo_children()):
+                if (child is not child.winfo_toplevel() and child.winfo_viewable()
+                        and 0 <= x - child.winfo_rootx() < child.winfo_width()
+                        and 0 <= y - child.winfo_rooty() < child.winfo_height()):
+                    widget = child
+                    break
+            else:
+                return widget
+
+    def _choose_target(self, x, y, when, edges):
+        """Return the widget that still needs this press, or None."""
+        receiver = self._tk_receiver(when)
+        widget = self._widget_at(x, y, edges)
+        if widget is None:
+            return None
+        grab = self._root.grab_current()
+        if grab is not None and widget.winfo_toplevel() is not grab.winfo_toplevel():
+            return None
+        if getattr(widget, "first_click", False):
+            return widget
+        if isinstance(receiver, tk.Misc) and receiver.winfo_toplevel() is not widget.winfo_toplevel():
+            return widget
+        return None
+
+    def _forward(self, kind, x, y, when, edges, clicks=1):
         """Generate the Tk event for an AppKit left button type: 1 down, 2 up, 6 dragged."""
         try:
             if kind == 1:
-                widget = None if self._tk_delivered(when) else self._root.winfo_containing(x, y)
-                self._target = widget if getattr(widget, "first_click", False) else None
+                self._target = None
+                self._target = self._choose_target(x, y, when, edges)
             target = self._target
             if target is None:
                 return
+            position = {"x": x - target.winfo_rootx(), "y": y - target.winfo_rooty(), "rootx": x, "rooty": y}
             if kind == 2:
                 self._target = None
-            name = {1: "<ButtonPress-1>", 2: "<ButtonRelease-1>", 6: "<B1-Motion>"}[kind]
-            # A release may open a dialog, whose own clicks must still be counted.
-            self._forwarding = kind == 1
+            first_click = getattr(target, "first_click", False)
+            if kind == 1 and not first_click:
+                # Standard buttons run only while they believe the pointer is inside.
+                target.event_generate("<Enter>", **position)
+            self._forwarding = kind == 1 or first_click
             try:
-                target.event_generate(name, x=x - target.winfo_rootx(), y=y - target.winfo_rooty(),
-                                      rootx=x, rooty=y)
+                name = {1: "<ButtonPress-1>", 2: "<ButtonRelease-1>", 6: "<B1-Motion>"}[kind]
+                target.event_generate(name, **position)
             finally:
                 self._forwarding = False
+            if kind == 1 and clicks == 2 and first_click:
+                target.event_generate("<<DoubleClick>>", **position)
         except (tk.TclError, KeyError):
             # The widget is gone or belongs to a native Tk menu.
             self._target = None
@@ -163,8 +246,6 @@ class RoundedButton(tk.Canvas):
     It never depends on Enter/Leave events, which are unreliable on macOS.
     """
 
-    first_click = True
-
     def __init__(self, master, text="", command=None, bg=CONTROL, activebackground=CONTROL_ACTIVE,
                  fg="systemLabelColor", font=None, width=0, padx=12, pady=6, radius=7):
         self._font = tkfont.Font(master, font=font or ui_font(10))
@@ -176,6 +257,7 @@ class RoundedButton(tk.Canvas):
                          borderwidth=0, width=self._text_width(),
                          height=self._font.metrics("linespace") + 2 * pady)
         self.bind("<Configure>", self._draw)
+        accept_first_click(self)
         self.bind("<ButtonPress-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
 
@@ -228,7 +310,6 @@ class SegmentedControl(tk.Canvas):
     """Mutually exclusive choices bound to a Tk variable."""
 
     HEIGHT = 26
-    first_click = True
 
     def __init__(self, master, choices, variable, command=None, segment_width=84):
         super().__init__(master, bg=getattr(master, "fill", None) or master["bg"], highlightthickness=0,
@@ -240,6 +321,7 @@ class SegmentedControl(tk.Canvas):
         self._trace = variable.trace_add("write", lambda *_: self._draw())
         self.bind("<Configure>", self._draw)
         self.bind("<ButtonRelease-1>", self._on_release)
+        accept_first_click(self)
         self.bind("<Destroy>", lambda _event: variable.trace_remove("write", self._trace))
         # The thumb has no matching system color, so it is redrawn when the appearance changes.
         for event in ("<<LightAqua>>", "<<DarkAqua>>"):
